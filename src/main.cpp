@@ -14238,6 +14238,15 @@ finally {
         return isFirstPlayer == isFlipped;
     }
 
+    // whether the game itself has the jump button down for this player
+    bool isGameHoldingJump(PlayerObject* playerObject) {
+        if (!playerObject) {
+            return false;
+        }
+        auto const button = playerObject->m_holdingButtons.find(static_cast<int>(PlayerButton::Jump));
+        return button != playerObject->m_holdingButtons.end() && button->second;
+    }
+
     bool intercept(GJBaseGameLayer* baseGameLayer, bool isDown, bool isFirstPlayer) {
         // a real touch arrived while the launcher's forwarded press is still down:
         // the launcher must not release (or clear flags) under this finger later
@@ -14269,6 +14278,12 @@ finally {
             state.hasRealInput = isDown;
             state.hasAppliedInput = isDown;
             return false;
+        }
+
+        // a button held through a respawn stays down in the game, while the flags in here start over.
+        // without this a delayed release would look like it was already sent, and never arrive
+        if (!isDown && state.queuedInputs.empty() && !state.hasAppliedInput && isGameHoldingJump(playLayer->m_player1)) {
+            state.hasAppliedInput = true;
         }
 
         auto* gameLevel = playLayer->m_level;
@@ -14319,6 +14334,12 @@ finally {
         bool hasShip = player1 && (player1->m_isShip || (player2 && player2->m_isShip));
         if (!player1 || player1->m_isDead || (hasShip && !state.shipBufferEnabled)) {
             resetPending();
+            state.hasAppliedInput = isDown;
+            return false;
+        }
+
+        // the first ticks of an attempt have no ghosts yet, so there is nothing to predict with
+        if (!state.ghostPlayer1 && state.queuedInputs.empty()) {
             state.hasAppliedInput = isDown;
             return false;
         }
@@ -16118,11 +16139,24 @@ class $modify(BufBaseGameLayer, GJBaseGameLayer) {
             if (!isStopPortal && !isSizePortal && speedValue <= 0.f) {
                 continue;
             }
+            // the game skips objects that a trigger turned off, and so does the ghost
+            if (gameObject->m_isGroupDisabled || gameObject->m_isDisabled || state.simulationDisabledObjects.contains(gameObject)) {
+                continue;
+            }
             if (!hasRectangle) {
                 ghostRectangle = playerObject->getObjectRect();
                 hasRectangle = true;
             }
             if (ghostRectangle.intersectsRect(gameObject->getObjectRect())) {
+                // a portal the player already went through does nothing more, even while they
+                // are still inside of it
+                auto* portalObject = typeinfo_cast<EffectGameObject*>(gameObject);
+                if (portalObject) {
+                    if (!this->canBeActivatedByPlayer(playerObject, portalObject)) {
+                        continue;
+                    }
+                    portalObject->activatedByPlayer(playerObject);
+                }
                 if (isStopPortal) {
                     state.hasGhostHitPortal = true;
                 }
@@ -16133,7 +16167,8 @@ class $modify(BufBaseGameLayer, GJBaseGameLayer) {
                     }
                 }
                 else {
-                    playerObject->m_playerSpeed = speedValue;
+                    // sets the jump height and gravity that belong to the speed as well
+                    playerObject->updateTimeMod(speedValue, true);
                 }
             }
         }
