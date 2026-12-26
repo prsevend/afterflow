@@ -1,3 +1,27 @@
+# v2.30.13
+## Added
+- Two-player levels are buffered while one player is on screen. Dual parts still play raw.
+- The log shows which level you entered or left.
+
+## Changed
+- The logo next to the Afterflow title is bigger.
+- Escape closes only the Afterflow menu, and nothing behind it.
+- The log shows buffer ready once per level and after a stage change, not on every attempt.
+- Lowering the ticks of a gamemode stops at 1. Tap the tile to go back to the stage ticks.
+
+## Fixed
+- The prediction ignored jump pads.
+- The prediction used portals again that the player had already used.
+- In dual mode, a portal used by one player was missing for the other in the prediction.
+- Teleport orbs now count as orbs. Before, only touching one counted as a save.
+- The gravity portal effect played before the player reached the portal.
+- Long stages of up to 240 ticks stopped searching too early.
+- Pressing the panel key while a popup is open opened an invisible panel that took the clicks.
+- Panel and stage keys did not work with a keyboard on Android and iOS.
+- Removing a custom stage gave its key to the next custom stage.
+- Pressing one button and letting go on a similar one used the first button.
+- The dark area around the highlighted part of the tutorial.
+
 # v2.30.12
 ## Changed
 - Opening the menu, switching tabs, picking a stage and pressing buttons now end with a small, soft bounce.

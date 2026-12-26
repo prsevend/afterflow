@@ -8,7 +8,7 @@
   },
   "id": "afterflow.prsevend",
   "name": "Afterflow",
-  "version": "2.30.12",
+  "version": "2.30.13",
   "developer": "prsevend",
   "description": "a predictive input cheat that fixes your early clicks and makes them accurate, with customizable UI colors and a polished control panel.",
   "tags": [
@@ -70,11 +70,7 @@
     "keybinds-title": {
       "type": "title",
       "name": "keybinds",
-      "description": "change geodes keybinding anytime for afterflow",
-      "platforms": [
-        "win",
-        "mac"
-      ]
+      "description": "change geodes keybinding anytime for afterflow"
     },
     "keybind-stage": {
       "type": "keybind",
@@ -83,10 +79,6 @@
       "category": "gameplay",
       "default": [
         "F6"
-      ],
-      "platforms": [
-        "win",
-        "mac"
       ]
     },
     "keybind-terminal": {
@@ -96,152 +88,96 @@
       "category": "universal",
       "default": [
         "F9"
-      ],
-      "platforms": [
-        "win",
-        "mac"
       ]
     },
     "stage-keys-title": {
       "type": "title",
       "name": "stage keys",
-      "description": "bind a key to a single stage and jump straight to it. empty means unbound",
-      "platforms": [
-        "win",
-        "mac"
-      ]
+      "description": "bind a key to a single stage and jump straight to it. empty means unbound"
     },
     "keybind-stage-tight": {
       "type": "keybind",
       "name": "stage: tight",
       "description": "jump straight to tight (2 ticks all modes, 2 wave)",
       "category": "gameplay",
-      "default": [],
-      "platforms": [
-        "win",
-        "mac"
-      ]
+      "default": []
     },
     "keybind-stage-quick": {
       "type": "keybind",
       "name": "stage: quick",
       "description": "jump straight to quick (4 ticks all modes, 4 wave)",
       "category": "gameplay",
-      "default": [],
-      "platforms": [
-        "win",
-        "mac"
-      ]
+      "default": []
     },
     "keybind-stage-steady": {
       "type": "keybind",
       "name": "stage: steady",
       "description": "jump straight to steady (8 ticks all modes, 8 wave)",
       "category": "gameplay",
-      "default": [],
-      "platforms": [
-        "win",
-        "mac"
-      ]
+      "default": []
     },
     "keybind-stage-flow": {
       "type": "keybind",
       "name": "stage: flow",
       "description": "jump straight to flow (16 ticks all modes, 8 wave)",
       "category": "gameplay",
-      "default": [],
-      "platforms": [
-        "win",
-        "mac"
-      ]
+      "default": []
     },
     "keybind-stage-deep": {
       "type": "keybind",
       "name": "stage: deep",
       "description": "jump straight to deep (24 ticks all modes, 12 wave)",
       "category": "gameplay",
-      "default": [],
-      "platforms": [
-        "win",
-        "mac"
-      ]
+      "default": []
     },
     "keybind-stage-wide": {
       "type": "keybind",
       "name": "stage: wide",
       "description": "jump straight to wide (32 ticks all modes, 16 wave)",
       "category": "gameplay",
-      "default": [],
-      "platforms": [
-        "win",
-        "mac"
-      ]
+      "default": []
     },
     "keybind-stage-max": {
       "type": "keybind",
       "name": "stage: max",
       "description": "jump straight to max (40 ticks all modes, 20 wave)",
       "category": "gameplay",
-      "default": [],
-      "platforms": [
-        "win",
-        "mac"
-      ]
+      "default": []
     },
     "keybind-stage-raw": {
       "type": "keybind",
       "name": "stage: raw",
       "description": "jump straight to raw (off, 100% raw input)",
       "category": "gameplay",
-      "default": [],
-      "platforms": [
-        "win",
-        "mac"
-      ]
+      "default": []
     },
     "keybind-stage-c1": {
       "type": "keybind",
       "name": "stage: custom 1",
       "description": "jump straight to custom stage 1",
       "category": "gameplay",
-      "default": [],
-      "platforms": [
-        "win",
-        "mac"
-      ]
+      "default": []
     },
     "keybind-stage-c2": {
       "type": "keybind",
       "name": "stage: custom 2",
       "description": "jump straight to custom stage 2",
       "category": "gameplay",
-      "default": [],
-      "platforms": [
-        "win",
-        "mac"
-      ]
+      "default": []
     },
     "keybind-stage-c3": {
       "type": "keybind",
       "name": "stage: custom 3",
       "description": "jump straight to custom stage 3",
       "category": "gameplay",
-      "default": [],
-      "platforms": [
-        "win",
-        "mac"
-      ]
+      "default": []
     },
     "keybind-stage-c4": {
       "type": "keybind",
       "name": "stage: custom 4",
       "description": "jump straight to custom stage 4",
       "category": "gameplay",
-      "default": [],
-      "platforms": [
-        "win",
-        "mac"
-      ]
+      "default": []
     },
     "ui-title": {
       "type": "title",

@@ -18,6 +18,7 @@
 #include <Geode/cocos/draw_nodes/CCDrawingPrimitives.h>
 #include <Geode/modify/MenuLayer.hpp>
 #include <Geode/modify/EffectGameObject.hpp>
+#include <Geode/modify/EnhancedGameObject.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
 #include <Geode/modify/GameObject.hpp>
 #include <Geode/modify/HardStreak.hpp>
@@ -103,6 +104,7 @@ namespace {
         typeBit(GameObjectType::PinkJumpRing) | typeBit(GameObjectType::RedJumpRing) | typeBit(GameObjectType::GravityRing) |
         typeBit(GameObjectType::GreenRing) | typeBit(GameObjectType::DropRing) | typeBit(GameObjectType::CustomRing) |
         typeBit(GameObjectType::DashRing) | typeBit(GameObjectType::GravityDashRing) | typeBit(GameObjectType::SpiderOrb) |
+        typeBit(GameObjectType::TeleportOrb) |
         typeBit(GameObjectType::InverseGravityPortal) | typeBit(GameObjectType::NormalGravityPortal) |
         typeBit(GameObjectType::GravityTogglePortal);
 
@@ -110,7 +112,7 @@ namespace {
         typeBit(GameObjectType::ShipPortal) | typeBit(GameObjectType::CubePortal) | typeBit(GameObjectType::BallPortal) |
         typeBit(GameObjectType::UfoPortal) | typeBit(GameObjectType::WavePortal) | typeBit(GameObjectType::RobotPortal) |
         typeBit(GameObjectType::SpiderPortal) | typeBit(GameObjectType::SwingPortal) | typeBit(GameObjectType::DualPortal) |
-        typeBit(GameObjectType::SoloPortal) | typeBit(GameObjectType::TeleportPortal) | typeBit(GameObjectType::TeleportOrb);
+        typeBit(GameObjectType::SoloPortal) | typeBit(GameObjectType::TeleportPortal);
 
     constexpr uint64_t SIZE_PORTAL_OBJECT_TYPES = typeBit(GameObjectType::RegularSizePortal) | typeBit(GameObjectType::MiniSizePortal);
 
@@ -126,9 +128,10 @@ namespace {
     // a single simulation is only cut off past this, so dense levels on slow devices
     // still get an answer instead of silently playing every click raw
     constexpr double MID_SIM_ABORT_MS = 50.0;
-    // a wave candidate costs up to four sims (the run plus three turn margins), so the
-    // cap has to cover the longest 40 tick wave search and its base run
+    // what a click may simulate before and besides the delay search
     constexpr int MAX_SIMS_PER_CLICK = 200;
+    // the most one delay costs: a quick run, then a full one with up to four more holds or turns
+    constexpr int SIMS_PER_DELAY = 6;
     // how much longer an orb press has to live to be delayed for it: 24 ticks are 0.1 seconds
     constexpr int ORB_SAVE_MIN_GAIN_TICKS = 24;
     // an orb click that lives this long after its orb (0.2 seconds) is good as it is
@@ -628,6 +631,8 @@ namespace {
         // init-time PlayerObject hooks on half-initialized state (Mega Hack's
         // setupStreak handler crashed level entry this way)
         bool ghostsPendingCreate = false;
+        // the stage in the last "buffer ready" line of this level, empty before the first one
+        std::string loggedStageText;
         // the level whose ghosts went away in its onExit. pausing runs onExit too, so when that
         // level updates again it needs new ones
         PlayLayer* ghostsLostOnExit = nullptr;
@@ -647,6 +652,8 @@ namespace {
         bool isInjecting = false;
         bool hasGhostDied = false;
         bool hasGhostHitPortal = false;
+        // a ghost used a teleport orb. the prediction ends there, like at a mode portal
+        bool hasGhostTeleported = false;
         bool hasRealInput = false;
         bool hasAppliedInput = false;
         // the mobile launcher forwarding a tap to the game owns the press it sent;
@@ -724,6 +731,7 @@ namespace {
         int simulationRunCount = 0;
         long simulatedTickCount = 0;
         int clickSimCount = 0;
+        int clickSimLimit = MAX_SIMS_PER_CLICK;
         bool clickBudgetActive = false;
         bool clickBetweenFramesSync = true;
         float firstStepScale = 1.f;
@@ -731,7 +739,8 @@ namespace {
         float tickStartPositionX = 0.f;
         float tickDeltaX = 0.f;
         bool dashAutoReleaseEnabled = false;
-        std::unordered_set<GameObject*> usedOrbs;
+        // multi activate objects each ghost touched, with the tick of its last touch
+        std::unordered_map<GameObject*, int> ghostTouchTicks[2];
         bool moreTimeEnabled = true;
         bool ballSmartEnabled = true;
         bool swingSmartEnabled = true;
@@ -785,7 +794,7 @@ namespace {
         // button is pressed. Only the press that the mod actually sends to the real game
         // may do that: the mod's own retap exists only inside the simulation, so letting
         // it fire an orb again would make the ghost jump where the real player does not.
-        std::unordered_set<GameObject*> boostedOrbs;
+        std::unordered_set<GameObject*> boostedOrbs[2];
         bool inOrbBoost = false;
         bool orbBoostAllowed = false;
     } state;
@@ -1440,6 +1449,9 @@ namespace {
             { "stage {0}: {1} ticks all | {2} ticks wave ({3}f all | {4}f wave @ 60fps)", "etapa {0}: {1} ticks todos | {2} ticks onda ({3}f todos | {4}f onda @ 60fps)", "giai đoạn {0}: {1} tick tất cả | {2} tick sóng ({3}f tất cả | {4}f sóng @ 60fps)", "ступень {0}: {1} тиков на всё | {2} тиков на волну ({3}f на всё | {4}f на волну @ 60fps)" },
             { "off (raw input)", "desactivado (entrada directa)", "tắt (input thô)", "выкл (прямой ввод)" },
             { "{} cycle -> {}", "cambio con {} -> {}", "chuyển bằng {} -> {}", "переключение {} -> {}" },
+            { "entered level: {}", "entraste al nivel: {}", "đã vào màn: {}", "вход на уровень: {}" },
+            { "left level: {}", "saliste del nivel: {}", "đã rời màn: {}", "выход с уровня: {}" },
+            { "two-player level: dual parts play raw", "nivel de dos jugadores: las partes duales van sin búfer", "màn hai người chơi: đoạn dual không dùng bộ đệm", "уровень на двоих: дуал-части играются без буфера" },
             { "buffer ready | {} | {} cycles", "búfer listo | {} | {} cambia de etapa", "bộ đệm sẵn sàng | {} | {} để đổi giai đoạn", "буфер готов | {} | {} меняет ступень" },
             // units, names and short words
             { "tick", "tick", "tick", "тик" },
@@ -3885,6 +3897,11 @@ finally {
         return playerObject && (playerObject == state.ghostPlayer1 || playerObject == state.ghostPlayer2);
     }
 
+    // 0 for the ghost of player 1, 1 for the ghost of player 2
+    int ghostIndexOf(PlayerObject* ghostPlayer) {
+        return ghostPlayer && ghostPlayer == state.ghostPlayer2 ? 1 : 0;
+    }
+
     void resetPending() {
         state.queuedInputs.clear();
         state.inputShiftTicks = 0;
@@ -4057,7 +4074,7 @@ finally {
     // rail slot 0 centre y; slots descend 72pt apart (352, 280, 208, 136)
     constexpr float TAB_SLOT_TOP_Y = 352.f;
     constexpr float TAB_SLOT_STEP = 72.f;
-    constexpr float TAB_HOME_Y = 426.f;
+    constexpr float LOGO_SIZE = 48.f;
 
     constexpr float LOG_X = CONTENT_X;
     constexpr float LOG_WIDTH = CONTENT_WIDTH;
@@ -4778,6 +4795,40 @@ finally {
         drawSoftGlow(node, rect, 14.f, 14.f, accentColor(), gradientThemeActive() ? secondaryColor() : accentColor(), 0.22f, 6.f);
     }
 
+    // darkens the panel except for a rounded window. one mesh, so there are no seams, and it has the
+    // round corners of the panel
+    void drawShadeAround(CCDrawNode* node, CCRect const& window, float radius, float opacity) {
+        CCRect const deck(0.f, 0.f, DECK_WIDTH, DECK_HEIGHT);
+        float const left = std::clamp(window.getMinX(), 0.f, DECK_WIDTH - 1.f);
+        float const bottom = std::clamp(window.getMinY(), 0.f, DECK_HEIGHT - 1.f);
+        CCRect const hole(
+            left,
+            bottom,
+            std::clamp(window.getMaxX(), left + 1.f, DECK_WIDTH) - left,
+            std::clamp(window.getMaxY(), bottom + 1.f, DECK_HEIGHT) - bottom
+        );
+        float const holeRadius = std::min(radius, std::min(hole.size.width, hole.size.height) * 0.5f);
+        // the reach gives both outlines the same number of points, so they can be joined one to one
+        Contour const outer(deck, DECK_RADIUS);
+        Contour const inner(hole, holeRadius, DECK_RADIUS - holeRadius);
+        auto const shade = [opacity](CCPoint const&) { return ccColor4F{ 0.f, 0.f, 0.f, opacity }; };
+        Mesh mesh;
+        float const soft = EDGE_SOFTNESS * 0.5f;
+        addBand(mesh, outer, soft, 0.f, -soft, 1.f, shade);
+        size_t const count = std::min(outer.points.size(), inner.points.size());
+        for (size_t index = 0; index < count; ++index) {
+            size_t const next = (index + 1) % count;
+            CCPoint const a = outer.at(index, -soft);
+            CCPoint const b = outer.at(next, -soft);
+            CCPoint const c = inner.at(next, 0.f);
+            CCPoint const d = inner.at(index, 0.f);
+            for (auto const& point : { a, b, c, a, c, d }) {
+                addVertex(mesh, point, 1.f, shade);
+            }
+        }
+        addMesh(node, mesh);
+    }
+
     // end of the smooth shapes
 
     // a value on a spring: it runs past its target, swings back and settles
@@ -5011,7 +5062,7 @@ finally {
     CCSprite* makeLogoMark(float size) {
         // a picture shrunk to a small part of its size flickers and looks jagged, so the small
         // logos have their own file
-        char const* const file = size <= 40.f ? "afterflow-logo-small.png"_spr : "afterflow-logo.png"_spr;
+        char const* const file = size <= 50.f ? "afterflow-logo-small.png"_spr : "afterflow-logo.png"_spr;
         CCSprite* sprite = ThemedLogo::create(file);
         if (!sprite) {
             sprite = CCSprite::create(file);
@@ -6825,8 +6876,13 @@ finally {
         return CCRect(origin.x + 22.f + static_cast<float>(index) * (w + 10.f), origin.y + 60.f, w, 36.f);
     }
 
+    // where the title and the version behind it end, measured when the deck is built
+    float g_brandRight = CONTENT_X + 140.f;
+
+    // the logo together with the whole title
     CCRect logoRect() {
-        return CCRect(MARGIN, HEADER_Y - 20.f, 150.f, 40.f);
+        float const left = 44.f - LOGO_SIZE * 0.5f - 4.f;
+        return CCRect(left, HEADER_Y - LOGO_SIZE * 0.5f, g_brandRight + 4.f - left, LOGO_SIZE);
     }
 
     CCRect tutorialRectFor(int kind, int const* tabOrder) {
@@ -6933,6 +6989,7 @@ finally {
         }
         void refresh();
         void rebuildDeck();
+        bool isPopupOnScene();
         void openPanel();
         void closePanel();
         void togglePanel();
@@ -7056,6 +7113,8 @@ finally {
         void refreshLauncher();
         void releaseForwardedLauncherPress();
 
+        // the escape press that closed the panel has not been let go yet
+        bool m_isEscapeOurs = false;
         CCLayerColor* m_scrim = nullptr;
         CCNodeRGBA* m_deck = nullptr;
         CCNode* m_launcher = nullptr;
@@ -7338,6 +7397,28 @@ finally {
         addChild(m_deck, 1);
 
         buildDeck();
+
+        // escape closes the panel and does nothing else: the game and other mods never see it, or it
+        // would also open the pause menu or leave the screen behind the panel. a key that is still
+        // held when the panel is gone stays swallowed until it is let go
+        addEventListener(KeyboardInputEvent(), [this](KeyboardInputData& data) {
+            if (data.key != KEY_Escape || g_stageKeyCapture) {
+                return false;
+            }
+            if (data.action == KeyboardInputData::Action::Press) {
+                // an alert on top of the panel gets the key first
+                m_isEscapeOurs = m_isOpen && !m_popupHidden;
+                if (m_isEscapeOurs) {
+                    closePanel();
+                }
+                return m_isEscapeOurs;
+            }
+            bool const isOurs = m_isEscapeOurs;
+            if (data.action == KeyboardInputData::Action::Release) {
+                m_isEscapeOurs = false;
+            }
+            return isOurs;
+        }, -10000);
 
         addEventListener(KeyboardInputEvent(), [this](KeyboardInputData& data) {
             if (!g_stageKeyCapture) {
@@ -7678,8 +7759,9 @@ finally {
             }
         }
 
-        if (auto* mark = makeGlowingLogo(34.f)) {
-            mark->setPosition(CCPoint(44.f, TAB_HOME_Y));
+        if (auto* mark = makeGlowingLogo(LOGO_SIZE)) {
+            // over the tab icons, and level with the title next to it
+            mark->setPosition(CCPoint(44.f, HEADER_Y));
             m_deck->addChild(mark, 3);
         }
 
@@ -7688,6 +7770,7 @@ finally {
         if (auto* brandName = makeBrandWordmark("Afterflow", BRAND_SCALE)) {
             brandName->setPosition(CCPoint(CONTENT_X, HEADER_Y));
             m_deck->addChild(brandName, 3);
+            g_brandRight = CONTENT_X + brandName->getContentSize().width;
             auto const version = "V" + Mod::get()->getVersion().toNonVString();
             if (auto* versionLabel = makeLabel(version, true, VERSION_SCALE, softTextColor())) {
                 // both are placed by the middle of their line: this drops the smaller one onto
@@ -7697,6 +7780,7 @@ finally {
                 versionLabel->setAnchorPoint(CCPoint(0.f, 0.5f));
                 versionLabel->setPosition(CCPoint(CONTENT_X + brandName->getContentSize().width + 8.f, HEADER_Y - drop));
                 m_deck->addChild(versionLabel, 3);
+                g_brandRight = versionLabel->getPositionX() + versionLabel->getContentSize().width * versionLabel->getScale();
             }
         }
 
@@ -8625,12 +8709,7 @@ finally {
         m_deck->addChild(m_logLayer, 40);
 
         if (auto* shade = makeDrawNode()) {
-            shade->drawRect(
-                CCRect(0.f, 0.f, DECK_WIDTH, DECK_HEIGHT),
-                color4(4, 5, 8, 196),
-                0.f,
-                color4(0, 0, 0, 0)
-            );
+            drawCurvedRectFlat(shade, CCRect(0.f, 0.f, DECK_WIDTH, DECK_HEIGHT), DECK_RADIUS, color4(4, 5, 8, 196), color4(0, 0, 0, 0), 0.f);
             m_logLayer->addChild(shade, 0);
         }
 
@@ -9731,8 +9810,22 @@ finally {
         }
     }
 
+    bool AfterflowOverlay::isPopupOnScene() {
+        auto* scene = CCScene::get();
+        auto* children = scene ? scene->getChildren() : nullptr;
+        for (unsigned int index = 0; children && index < children->count(); ++index) {
+            auto* node = typeinfo_cast<CCNode*>(children->objectAtIndex(index));
+            if (node && node != this && node->isVisible() && typeinfo_cast<FLAlertLayer*>(node)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     void AfterflowOverlay::openPanel() {
-        if (m_isOpen || !isRunning()) {
+        // the panel hides behind popups: opening it now would put an invisible panel in front of
+        // the popup that takes all of its clicks
+        if (m_isOpen || !isRunning() || isPopupOnScene()) {
             return;
         }
         m_isOpen = true;
@@ -9944,18 +10037,7 @@ finally {
         if (isMobileHost()) {
             refreshLauncher();
         }
-        auto* scene = CCScene::get();
-        bool popupOpen = false;
-        if (scene) {
-            auto* children = scene->getChildren();
-            for (unsigned int index = 0; children && index < children->count(); ++index) {
-                auto* node = typeinfo_cast<CCNode*>(children->objectAtIndex(index));
-                if (node && node != this && node->isVisible() && typeinfo_cast<FLAlertLayer*>(node)) {
-                    popupOpen = true;
-                    break;
-                }
-            }
-        }
+        bool const popupOpen = isPopupOnScene();
         if (popupOpen == m_popupHidden) {
             return;
         }
@@ -10349,7 +10431,7 @@ finally {
             CCPoint deckPoint = m_deck->convertToNodeSpace(touch->getLocation());
             int stageSlot = -1;
             HitTarget target = hitTest(deckPoint, &stageSlot);
-            if (target != m_pressedTarget || (target == HitTarget::StageSlot && stageSlot != m_pressedStageSlot)) {
+            if (target != m_pressedTarget || (target != HitTarget::Tab && stageSlot != m_pressedStageSlot)) {
                 restorePressed();
                 m_pressedTarget = HitTarget::None;
             }
@@ -10531,7 +10613,7 @@ finally {
             int stageSlot = -1;
             HitTarget released = hitTest(deckPoint, &stageSlot);
             bool isSameTarget = released == target
-                && ((target != HitTarget::StageSlot && target != HitTarget::Tab) || stageSlot == m_pressedStageSlot);
+                && stageSlot == m_pressedStageSlot;
             restorePressed();
             if (isSameTarget) {
                 performTarget(target);
@@ -10968,23 +11050,8 @@ finally {
 
         glass::clear(m_tutShade);
         CCRect lit = padRect(m_tutSpot, 7.f);
-        float x0 = std::clamp(lit.getMinX(), 0.f, DECK_WIDTH);
-        float x1 = std::clamp(lit.getMaxX(), 0.f, DECK_WIDTH);
-        float y0 = std::clamp(lit.getMinY(), 0.f, DECK_HEIGHT);
-        float y1 = std::clamp(lit.getMaxY(), 0.f, DECK_HEIGHT);
-        ccColor4F shadeColor = color4(0, 0, 0, static_cast<int>(168.f * std::clamp(m_tutAlpha, 0.f, 1.f)));
         ccColor4F clearColor = color4(0, 0, 0, 0);
-        auto fillBlock = [&](float ax, float ay, float bx, float by) {
-            if (bx - ax < 0.5f || by - ay < 0.5f) {
-                return;
-            }
-            CCPoint points[4] = { CCPoint(ax, ay), CCPoint(bx, ay), CCPoint(bx, by), CCPoint(ax, by) };
-            m_tutShade->drawPolygon(points, 4, shadeColor, 0.f, clearColor);
-        };
-        fillBlock(0.f, 0.f, DECK_WIDTH, y0);
-        fillBlock(0.f, y1, DECK_WIDTH, DECK_HEIGHT);
-        fillBlock(0.f, y0, x0, y1);
-        fillBlock(x1, y0, DECK_WIDTH, y1);
+        drawShadeAround(m_tutShade, lit, 9.f, 168.f / 255.f * std::clamp(m_tutAlpha, 0.f, 1.f));
 
         float pulse = 0.5f + 0.5f * std::sin(m_tutTime * 3.4f);
         float alpha = std::clamp(m_tutAlpha, 0.f, 1.f);
@@ -11666,7 +11733,9 @@ finally {
             // step from the value actually in effect, not the raw stored override, so a
             // tile showing the stage ticks moves by the delta the user tapped
             int const before = effectiveModeTicks(index);
-            int const next = clampModeTicks(before + modeDeltas[which]);
+            // zero would mean "use the stage ticks", which jumps up. tapping the tile does that
+            int const lowest = std::min(before, 1);
+            int const next = std::max(clampModeTicks(before + modeDeltas[which]), lowest);
             setModeTicksAt(index, next);
             refresh();
             return;
@@ -11784,6 +11853,17 @@ finally {
                 if (custom >= 0 && custom < static_cast<int>(g_customStages.size())) {
                     g_customStages.erase(g_customStages.begin() + custom);
                     saveCustomStages();
+                    // the stages behind it move up by one, and their keys move with them
+                    for (int index = custom; index < CUSTOM_STAGE_LIMIT; ++index) {
+                        std::vector<Keybind> keys;
+                        if (index + 1 < CUSTOM_STAGE_LIMIT) {
+                            keys = Mod::get()->getSettingValue<std::vector<Keybind>>(stageKeySetting(STAGE_TABLE_SIZE + index + 1));
+                        }
+                        auto const settingName = stageKeySetting(STAGE_TABLE_SIZE + index);
+                        if (auto setting = geode::cast::typeinfo_pointer_cast<KeybindSettingV3>(Mod::get()->getSetting(settingName))) {
+                            setting->setValue(keys);
+                        }
+                    }
                     int nextIndex = custom > 0 ? STAGE_TABLE_SIZE + custom - 1 : STAGE_TABLE_SIZE - 2;
                     rebuildDeck();
                     setStageIndex(nextIndex);
@@ -12588,8 +12668,10 @@ finally {
         // the next level's first restoreObjects writing into freed objects
         state.objectSnapshots.clear();
         state.simulationUsedObjects.clear();
-        state.usedOrbs.clear();
-        state.boostedOrbs.clear();
+        for (int ghostIndex = 0; ghostIndex < 2; ++ghostIndex) {
+            state.ghostTouchTicks[ghostIndex].clear();
+            state.boostedOrbs[ghostIndex].clear();
+        }
         state.simulationDisabledObjects.clear();
         state.harmlessObjects.clear();
         state.probeOrbCandidates.clear();
@@ -13208,8 +13290,10 @@ finally {
         }
         state.objectSnapshots.clear();
         state.simulationUsedObjects.clear();
-        state.usedOrbs.clear();
-        state.boostedOrbs.clear();
+        for (int ghostIndex = 0; ghostIndex < 2; ++ghostIndex) {
+            state.ghostTouchTicks[ghostIndex].clear();
+            state.boostedOrbs[ghostIndex].clear();
+        }
         state.simulationDisabledObjects.clear();
     }
 
@@ -13281,6 +13365,7 @@ finally {
         // last level's ring pointer as if this level's ghost had just touched it
         state.hasGhostDied = false;
         state.hasGhostHitPortal = false;
+        state.hasGhostTeleported = false;
         state.firstOrbTouchTick = -1;
         state.orbUseTick = -1;
         state.simPressGrounded = false;
@@ -13298,7 +13383,7 @@ finally {
             *simulationEnd = SimEnd::StopSearch;
             return -1;
         }
-        if (state.clickBudgetActive && ++state.clickSimCount > MAX_SIMS_PER_CLICK) {
+        if (state.clickBudgetActive && ++state.clickSimCount > state.clickSimLimit) {
             *simulationEnd = SimEnd::StopSearch;
             return -1;
         }
@@ -13406,6 +13491,11 @@ finally {
                     pressGhost(state.ghostPlayer2, !isDown);
                 }
             }
+            // the press took a teleport orb: the ghost is no longer where it would move on from
+            if (state.hasGhostTeleported) {
+                isSafe = currentTick >= delayTicks;
+                break;
+            }
             float stepDeltaTime = currentTick == 0 ? deltaTime * state.firstStepScale : deltaTime;
             advanceGhost(state.ghostPlayer1, stepDeltaTime);
             if (isSecondPlayer) {
@@ -13442,7 +13532,7 @@ finally {
                 hasDied = true;
                 break;
             }
-            if (state.hasGhostHitPortal) {
+            if (state.hasGhostHitPortal || state.hasGhostTeleported) {
                 isSafe = currentTick >= delayTicks;
                 break;
             }
@@ -13488,7 +13578,7 @@ finally {
             ++groundedTicks;
         }
 
-        if ((hasDied || state.hasGhostHitPortal) && currentTick < delayTicks) {
+        if ((hasDied || state.hasGhostHitPortal || state.hasGhostTeleported) && currentTick < delayTicks) {
             *simulationEnd = SimEnd::StopSearch;
         }
         // restoreObjects + flag clear run in SimGuard on every exit path
@@ -14136,6 +14226,18 @@ finally {
         state.queuedInputs.push_back({ tickCount, isDown });
     }
 
+    // in two-player levels a button only ever moves its own player. the click state in here
+    // belongs to player 1, so player 2's buttons must not touch it
+    bool isOtherPlayersButton(GJBaseGameLayer* gameLayer, bool isFirstPlayer) {
+        if (!gameLayer->m_level || !gameLayer->m_level->m_twoPlayerMode) {
+            return false;
+        }
+        // the game applies its flip two-player controls option after this point
+        bool const isFlipped = !gameLayer->m_isPlatformer && !gameLayer->m_useReplay
+            && GameManager::get()->getGameVariable("0010");
+        return isFirstPlayer == isFlipped;
+    }
+
     bool intercept(GJBaseGameLayer* baseGameLayer, bool isDown, bool isFirstPlayer) {
         // a real touch arrived while the launcher's forwarded press is still down:
         // the launcher must not release (or clear flags) under this finger later
@@ -14149,6 +14251,7 @@ finally {
         clickStartTime = std::chrono::steady_clock::now();
         clickBudget();
         state.clickSimCount = 0;
+        state.clickSimLimit = MAX_SIMS_PER_CLICK;
         state.clickBudgetActive = true;
         struct ClickGuard {
             ~ClickGuard() {
@@ -14176,12 +14279,18 @@ finally {
         state.hasRealInput = isDown;
         state.intendedOrbObject = nullptr;
         if (isTwoPlayer) {
-            // the queue and the input flags are single shared slots with no player id, so
-            // buffering either player here would fire the other player's queued press.
-            // two-player levels always play raw instead of sharing that state.
-            resetPending();
-            state.hasAppliedInput = isDown;
-            return false;
+            // only player 1's clicks get here, see handleButton. with one player on screen they
+            // are buffered like anywhere else, with both on screen they play raw
+            if (playLayer->m_gameState.m_isDualMode) {
+                if (!state.queuedInputs.empty()) {
+                    // clicks from before the dual part are still waiting: stay in line behind them
+                    queueInput(std::max(state.inputShiftTicks, state.queuedInputs.back().ticksRemaining + 1), isDown);
+                    return true;
+                }
+                resetPending();
+                state.hasAppliedInput = isDown;
+                return false;
+            }
         }
         if (!state.isEnabled) {
             state.hasAppliedInput = isDown;
@@ -14343,6 +14452,9 @@ finally {
             state.hasAppliedInput = isDown;
             return false;
         }
+
+        // long stages need more runs than the plain cap. the time budget still ends the search
+        state.clickSimLimit = MAX_SIMS_PER_CLICK + maxDelayTicks * SIMS_PER_DELAY;
 
         bool hasAnyRobot = player1->m_isRobot || (player2 && player2->m_isRobot);
         int releaseAfterTicks = -1;
@@ -14829,6 +14941,25 @@ $on_mod(Loaded) {
 }
 
 class $modify(BufPlayLayer, PlayLayer) {
+    struct Fields {
+        // the level this layer logged as entered, empty again once it logged leaving it
+        std::string enteredLevel;
+
+        void logLeft() {
+            if (enteredLevel.empty()) {
+                return;
+            }
+            say("left level: {}", enteredLevel);
+            enteredLevel.clear();
+        }
+
+        // ways out that skip onQuit still destroy the layer. onExit cannot be used for
+        // this: pausing runs it too
+        ~Fields() {
+            logLeft();
+        }
+    };
+
     static void onModify(auto& self) {
         (void)self.setHookPriority("PlayLayer::destroyPlayer", MOD_HOOK_PRIORITY);
         (void)self.setHookPriority("PlayLayer::playEndAnimationToPos", MOD_HOOK_PRIORITY);
@@ -14848,12 +14979,6 @@ class $modify(BufPlayLayer, PlayLayer) {
         bool wasAlreadyDead = playerObject && playerObject->m_isDead;
         PlayLayer::destroyPlayer(playerObject, gameObject);
         if (!playerObject || wasAlreadyDead || !playerObject->m_isDead) {
-            return;
-        }
-        // in two-player levels the shared flags track whichever player tapped last;
-        // clearing one side here would make deliverPending synthesize a press or
-        // release for the wrong player, so leave the (equal) flags alone there
-        if (m_level && m_level->m_twoPlayerMode) {
             return;
         }
         resetPending();
@@ -14879,6 +15004,7 @@ class $modify(BufPlayLayer, PlayLayer) {
         state.ghostOwner = this;
         state.ghostsPendingCreate = true;
         state.ghostsPendingAge = 0;
+        state.loggedStageText.clear();
         checkForUpdates(false);
         state.hasRealInput = false;
         state.hasAppliedInput = false;
@@ -14889,10 +15015,17 @@ class $modify(BufPlayLayer, PlayLayer) {
         forgetPress();
         resetPending();
         scheduleAfterflowOverlay(this);
+        std::string levelName = gameLevel ? std::string(gameLevel->m_levelName) : std::string();
+        if (levelName.empty()) {
+            levelName = "?";
+        }
+        say("entered level: {}", levelName);
+        m_fields->enteredLevel = std::move(levelName);
         return true;
     }
 
     void onQuit() {
+        m_fields->logLeft();
         resetPending();
         dropGhosts(true, this);
         PlayLayer::onQuit();
@@ -15445,6 +15578,39 @@ class $modify(BufHardStreak, HardStreak) {
     }
 };
 
+// the game marks an object as used for the player with id 1, and for player 2 with any other id. the
+// ghosts have ids of their own, so they borrow the id of the player they stand for
+class $modify(BufEnhancedGameObject, EnhancedGameObject) {
+    struct GhostIdSwap {
+        PlayerObject* ghostPlayer = nullptr;
+        int ownId = 0;
+
+        explicit GhostIdSwap(PlayerObject* playerObject) {
+            if (state.isSimulating && isGhost(playerObject)) {
+                ghostPlayer = playerObject;
+                ownId = playerObject->m_uniqueID;
+                playerObject->m_uniqueID = ghostIndexOf(playerObject) + 1;
+            }
+        }
+
+        ~GhostIdSwap() {
+            if (ghostPlayer) {
+                ghostPlayer->m_uniqueID = ownId;
+            }
+        }
+    };
+
+    void activatedByPlayer(PlayerObject* playerObject) {
+        GhostIdSwap idSwap(playerObject);
+        EnhancedGameObject::activatedByPlayer(playerObject);
+    }
+
+    bool hasBeenActivatedByPlayer(PlayerObject* playerObject) {
+        GhostIdSwap idSwap(playerObject);
+        return EnhancedGameObject::hasBeenActivatedByPlayer(playerObject);
+    }
+};
+
 class $modify(BufEffectGameObject, EffectGameObject) {
     static void onModify(auto& self) {
         (void)self.setHookPriority("EffectGameObject::triggerObject", MOD_HOOK_PRIORITY);
@@ -15552,7 +15718,15 @@ class $modify(BufPlayerObject, PlayerObject) {
                 state.ghostsPendingCreate = false;
                 state.ghostsPendingAge = 0;
                 if (createGhostPair(gameLayer)) {
-                    say("buffer ready | {} | {} cycles", stageText(), stageKey());
+                    // every attempt builds new ghosts, but only a new level or stage is news
+                    bool const isFirstInLevel = state.loggedStageText.empty();
+                    if (auto const stage = stageText(); stage != state.loggedStageText) {
+                        state.loggedStageText = stage;
+                        say("buffer ready | {} | {} cycles", stage, stageKey());
+                    }
+                    if (isFirstInLevel && gameLayer->m_level && gameLayer->m_level->m_twoPlayerMode) {
+                        say("two-player level: dual parts play raw");
+                    }
                 }
             }
         }
@@ -15775,22 +15949,22 @@ class $modify(BufPlayerObject, PlayerObject) {
             // block the second jump itself, which threw that boost away, so the base call is always made and
             // the real bookkeeping decides the outcome.
             if (state.inOrbBoost) {
-                if (!state.orbBoostAllowed || state.boostedOrbs.contains(ringObject)) {
+                if (!state.orbBoostAllowed || state.boostedOrbs[ghostIndexOf(this)].contains(ringObject)) {
                     // The boost may only happen for the press that the mod sends to the real
                     // game, and only once per orb: a retap inside the simulation must not
                     // fire an orb again.
                     return;
                 }
-                state.boostedOrbs.insert(ringObject);
+                state.boostedOrbs[ghostIndexOf(this)].insert(ringObject);
             }
             snapshotObject(ringObject);
 
             double verticalVelocity = m_yVelocity;
             bool isUpsideDown = m_isUpsideDown;
             bool isDashing = m_isDashing;
+            bool const hadTeleported = state.hasGhostTeleported;
             PlayerObject::ringJump(ringObject, skipCollisionCheck);
-            if (m_yVelocity != verticalVelocity || m_isUpsideDown != isUpsideDown || m_isDashing != isDashing) {
-                state.usedOrbs.insert(ringObject);
+            if (state.hasGhostTeleported != hadTeleported || m_yVelocity != verticalVelocity || m_isUpsideDown != isUpsideDown || m_isDashing != isDashing) {
                 if (state.orbUseTick < 0) {
                     state.orbUseTick = state.simulationTick;
                 }
@@ -15812,13 +15986,12 @@ class $modify(BufPlayerObject, PlayerObject) {
         if (state.isSimulating && isGhost(this)) {
             snapshotObject(dashRing);
             if (state.inOrbBoost) {
-                if (!state.orbBoostAllowed || state.boostedOrbs.contains(dashRing)) {
+                if (!state.orbBoostAllowed || state.boostedOrbs[ghostIndexOf(this)].contains(dashRing)) {
                     // the dash orb may only be boosted by the press the real game sees
                     return;
                 }
-                state.boostedOrbs.insert(dashRing);
+                state.boostedOrbs[ghostIndexOf(this)].insert(dashRing);
             }
-            state.usedOrbs.insert(dashRing);
             if (state.orbUseTick < 0) {
                 state.orbUseTick = state.simulationTick;
             }
@@ -15851,18 +16024,28 @@ class $modify(BufBaseGameLayer, GJBaseGameLayer) {
                 return false;
             }
 
-            if (typeinfo_cast<RingObject*>(effectObject)) {
-                if (state.usedOrbs.contains(effectObject)) {
-                    return false;
-                }
-                snapshotObject(effectObject);
-                return true;
-            }
-            if (state.simulationUsedObjects.contains(effectObject)) {
-                return false;
-            }
             snapshotObject(effectObject);
-            return true;
+            // the same rules as the game, but without writing to its touch list. most objects
+            // work once per player. the hooks on EnhancedGameObject make the ghost count as the
+            // player it stands for, so whatever that player already used stays used
+            if (!effectObject->canMultiActivate(playerObject->m_isPlatformer)) {
+                return !effectObject->hasBeenActivatedByPlayer(playerObject);
+            }
+            // the others work again once the player has left them
+            int const ghostIndex = ghostIndexOf(playerObject);
+            auto& touchTicks = state.ghostTouchTicks[ghostIndex];
+            bool isStillTouching = false;
+            if (auto const lastTouch = touchTicks.find(effectObject); lastTouch != touchTicks.end()) {
+                isStillTouching = lastTouch->second >= state.simulationTick - 1;
+            }
+            else if (state.simulationTick <= 1) {
+                // the game only keeps objects in here that the player touched on the last tick
+                auto* realPlayer = ghostIndex == 0 ? m_player1 : m_player2;
+                isStillTouching = realPlayer
+                    && m_gameState.m_activatedObjectIDs.count({ effectObject->m_uniqueID, realPlayer->m_uniqueID }) > 0;
+            }
+            touchTicks[effectObject] = state.simulationTick;
+            return !isStillTouching;
         }
         return GJBaseGameLayer::canBeActivatedByPlayer(playerObject, effectObject);
     }
@@ -15908,10 +16091,7 @@ class $modify(BufBaseGameLayer, GJBaseGameLayer) {
                 // them in (plain pads, collision triggers), taken before the base call
                 // flips their activation. Gated by type mask only: a typeinfo_cast per
                 // object per tick per candidate sim measurably hitch every click.
-                // EffectGameObjects are excluded on purpose: snapshotObject() feeds
-                // the already-used gate in canBeActivatedByPlayer, and pre-inserting
-                // a gravity portal there would make it return false before the ghost
-                // ever touches it.
+                // rings and portals are left out: their own hooks snapshot them.
                 if (((typeBitMask & SNAPSHOT_OBJECT_TYPES) != 0
                     || gameObject->m_objectType == GameObjectType::CollisionObject)
                     && playerObject) {
@@ -15961,7 +16141,7 @@ class $modify(BufBaseGameLayer, GJBaseGameLayer) {
     }
 
     void handleButton(bool isDown, int buttonId, bool isFirstPlayer) {
-        if (!state.isSimulating && buttonId == 1 && !state.isInjecting) {
+        if (!state.isSimulating && buttonId == 1 && !state.isInjecting && !isOtherPlayersButton(this, isFirstPlayer)) {
             auto* player1 = this->m_player1;
             recordRealInput(isDown, player1);
             bool isHeld = intercept(this, isDown, isFirstPlayer);
@@ -16023,6 +16203,17 @@ class $modify(BufBaseGameLayer, GJBaseGameLayer) {
         // No click is injected here: a press only happens where the simulated input schedule says so, and
         // the click-orb boost comes from the game's own pushButton handling of the touching rings.
         GJBaseGameLayer::playerTouchedRing(playerObject, ringObject);
+    }
+
+    void teleportPlayer(TeleportPortalObject* portalObject, PlayerObject* playerObject) {
+        if (state.isSimulating) {
+            // the real call also moves the camera and plays effects, so the ghost stays where it is
+            if (isGhost(playerObject)) {
+                state.hasGhostTeleported = true;
+            }
+            return;
+        }
+        GJBaseGameLayer::teleportPlayer(portalObject, playerObject);
     }
 
     void flipGravity(PlayerObject* playerObject, bool shouldFlip, bool suppressEffects) {
