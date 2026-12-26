@@ -1,3 +1,11 @@
+# v2.30.16
+## Changed
+- The countdown after an update no longer pulses.
+
+## Fixed
+- Orb clicks that got lost when that orb was switched off on the Orbs page. Off now only means the click is not timed for the orb: a click that hits it plays right away.
+- Clicking while touching a dash orb or gravity dash orb: the prediction left out the dash.
+
 # v2.30.15
 ## Fixed
 - iOS without JIT: updating Afterflow from its own update button ended in a "code signature invalid" error until you restarted the game a second time. The update to this version is still installed by the old one, so the error can show one last time.

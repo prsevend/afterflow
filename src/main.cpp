@@ -3210,12 +3210,6 @@ finally {
                 setUpdateBigText(std::to_string(second));
                 setUpdateStatus(tr("update installed"));
                 setUpdateHint(tr("the game will reopen"));
-                if (auto* label = updateOverlay.bigLabel) {
-                    float const scale = label->getScale();
-                    label->stopAllActions();
-                    label->setScale(scale * 1.35f);
-                    label->runAction(cocos2d::CCEaseOut::create(cocos2d::CCScaleTo::create(0.25f, scale), 2.f));
-                }
             }
             setUpdateBar(static_cast<float>(remaining / UPDATE_RESTART_SECONDS));
             if (remaining <= 0.0) {
@@ -13788,7 +13782,9 @@ finally {
         RingObject* currentRing = state.pressOrbRingObject;
         bool currentUsesOrb = currentRing != nullptr;
         bool const isCurrentPressGood = currentUsesOrb && currentResult >= horizonTicks;
-        if (state.pressOrbFiredTick >= 0 && state.pressOrbFiredTick <= stageDelayTicks && orbRingEnabled(currentRing)) {
+        // also for orbs that are off on the Orbs page: off means the click is not timed for them, a
+        // search for a longer run must still not carry it past the orb
+        if (state.pressOrbFiredTick >= 0 && state.pressOrbFiredTick <= stageDelayTicks) {
             state.heldOrbObject = currentRing;
             state.heldOrbTick = state.pressOrbFiredTick;
             state.isHeldOrbPlayable = currentResult >= std::min(horizonTicks, state.heldOrbTick + st(ORB_PLAYABLE_TICKS));
@@ -14485,7 +14481,7 @@ finally {
                 SimEnd orbClickEnd;
                 int const orbClickTicks = st(std::clamp(state.orbWindowTicks, 1, 64)) + 1;
                 simulate(playLayer, player1, player2, isDual, 0, true, orbClickTicks, -1, orbClickTicks, &orbClickEnd);
-                takesOrb = state.pressOrbFiredTick >= 0 && orbRingEnabled(state.pressOrbRingObject);
+                takesOrb = state.pressOrbFiredTick >= 0;
             }
             if (takesOrb) {
                 state.queuedInputs.clear();
@@ -14600,7 +14596,10 @@ finally {
         }
         // the click takes its orb and leaves time for the next one: it is played right away. a
         // longer search could find a delay that lives longer, but the click would feel lost
-        if (state.heldOrbTick >= 0 && state.isHeldOrbPlayable) {
+        // an orb that is off on the Orbs page takes its click untouched, however the run goes on
+        bool const isOffOrbClick = state.heldOrbTick >= 0 && !orbRingEnabled(state.heldOrbObject)
+            && state.heldOrbTick <= st(std::clamp(state.orbWindowTicks, 1, 64));
+        if (state.heldOrbTick >= 0 && (state.isHeldOrbPlayable || isOffOrbClick)) {
             holdPressUntilOrb();
             state.hasAppliedInput = isDown;
             return false;
@@ -16113,12 +16112,10 @@ class $modify(BufPlayerObject, PlayerObject) {
     void startDashing(DashRingObject* dashRing) {
         if (state.isSimulating && isGhost(this)) {
             snapshotObject(dashRing);
-            if (state.inOrbBoost) {
-                if (!state.orbBoostAllowed || state.boostedOrbs[ghostIndexOf(this)].contains(dashRing)) {
-                    // the dash orb may only be boosted by the press the real game sees
-                    return;
-                }
-                state.boostedOrbs[ghostIndexOf(this)].insert(dashRing);
+            // a press on a dash orb gets here through ringJump, which has already checked and noted the
+            // orb for this press. checking that note again would cancel every dash started by a click
+            if (state.inOrbBoost && !state.orbBoostAllowed) {
+                return;
             }
             if (state.orbUseTick < 0) {
                 state.orbUseTick = state.simulationTick;
