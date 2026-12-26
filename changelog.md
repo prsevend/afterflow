@@ -1,3 +1,7 @@
+# v2.30.15
+## Fixed
+- iOS without JIT: updating Afterflow from its own update button ended in a "code signature invalid" error until you restarted the game a second time. The update to this version is still installed by the old one, so the error can show one last time.
+
 # v2.30.14
 ## Fixed
 - Orb clicks that did not register on long stages, such as 240 ticks. Delayed clicks landed on the last moment of the orb and could miss it.

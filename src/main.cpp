@@ -3225,6 +3225,24 @@ finally {
         }
     };
 
+    // on iOS without JIT the launcher signs mod binaries on the way into a restart, but Geode only
+    // unpacks a new package after that. the first start then loads an unsigned binary and fails with
+    // "code signature invalid". Geode's own updater puts the binary where the launcher signs it and
+    // moves the signed copy into place on the next start, so this does the same
+    Result<> stageBinaryForSigning(ByteVector const& packageBytes) {
+        if (!Loader::get()->isPatchless()) {
+            return Ok();
+        }
+        auto const binaryName = Mod::get()->getMetadata().getBinaryName();
+        auto const binariesDir = dirs::getModRuntimeDir() / "binaries";
+        GEODE_UNWRAP_INTO(auto package, file::Unzip::create(packageBytes));
+        if (!package.hasEntry(binaryName.view())) {
+            return Err("no binary for this platform in the package");
+        }
+        (void)file::createDirectoryAll(binariesDir);
+        return package.extractTo(binaryName.view(), binariesDir / binaryName.view());
+    }
+
     void startUpdateDownload(std::string const& latestVersion) {
         if (updateOverlay.isActive) {
             return;
@@ -3294,6 +3312,10 @@ finally {
                         auto const reason = writeResult.unwrapErr();
                         failUpdateDownload(trFormat(tr("could not write update file: {0}"), reason));
                         return;
+                    }
+                    // without this the update still works, it only needs a second restart
+                    if (auto const staged = stageBinaryForSigning(bytes); staged.isErr()) {
+                        log::warn("afterflow: could not prepare the update for signing: {}", staged.unwrapErr());
                     }
 
                     UpdateCountdown::begin();
