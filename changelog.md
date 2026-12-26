@@ -1,3 +1,13 @@
+# v2.30.14
+## Fixed
+- Orb clicks that did not register on long stages, such as 240 ticks. Delayed clicks landed on the last moment of the orb and could miss it.
+- A new orb click no longer waits behind an older click that is still delayed (cube and ball).
+- A click that already hits its orb is never delayed longer than the window on the Orbs page.
+- Clicks made while the player is inside a portal.
+- The prediction used the wrong speed after a speed portal.
+- The prediction used portals that a level had switched off.
+- Letting go after holding through a respawn was not buffered.
+
 # v2.30.13
 ## Added
 - Two-player levels are buffered while one player is on screen. Dual parts still play raw.
