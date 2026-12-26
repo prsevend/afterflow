@@ -136,6 +136,9 @@ namespace {
     constexpr int ORB_SAVE_MIN_GAIN_TICKS = 24;
     // an orb click that lives this long after its orb (0.2 seconds) is good as it is
     constexpr int ORB_PLAYABLE_TICKS = 48;
+    // a delayed press must still fire its orb when it lands this much later. the delay that lives
+    // longest is often the last tick on the orb, and a press there misses if anything is a tick off
+    constexpr int ORB_EDGE_MARGIN_TICKS = 2;
     constexpr int SHIP_RECOVERY_TICKS[] = { 8, 16, 24 };
     constexpr int UFO_REFLAP_TICKS[] = { 6, 12, 18 };
 
@@ -13707,6 +13710,40 @@ finally {
         return objectId == 1704 || objectId == 1751;
     }
 
+    // the most an orb press that already fires its ring may be moved: the Orbs page window for the
+    // ring's kind, never more than the active stage
+    int orbDelayLimit(RingObject* ringObject, int stageDelayTicks) {
+        int const windowTicks = st(std::clamp(state.orbWindowTicks + orbWindowOffsetForRing(ringObject), 1, 64));
+        return std::min(windowTicks, stageDelayTicks);
+    }
+
+    // the tick a press after this delay fires the ring on with the button kept down, -1 if it does not
+    int orbFireTick(PlayLayer* gameLayer, PlayerObject* player1, PlayerObject* player2, bool isDual, int delayTicks, RingObject* ringObject, int lastTick) {
+        SimEnd simulationEnd;
+        int const checkTicks = std::max(1, lastTick - delayTicks + 1);
+        simulate(gameLayer, player1, player2, isDual, delayTicks, true, checkTicks, -1, checkTicks, &simulationEnd);
+        return state.pressOrbRingObject == ringObject ? state.pressOrbFiredTick : -1;
+    }
+
+    // moves a press that only just fires its ring a little earlier, away from the ring's far edge
+    int keepOffOrbEdge(PlayLayer* gameLayer, PlayerObject* player1, PlayerObject* player2, bool isDual, int delayTicks, RingObject* ringObject) {
+        int const marginTicks = st(ORB_EDGE_MARGIN_TICKS);
+        int const fireTick = orbFireTick(gameLayer, player1, player2, isDual, delayTicks, ringObject, delayTicks + st(8));
+        // not on the ring yet when the press lands: the button is down before the ring is reached
+        if (fireTick < 0 || fireTick > delayTicks + marginTicks) {
+            return delayTicks;
+        }
+        if (orbFireTick(gameLayer, player1, player2, isDual, delayTicks + marginTicks, ringObject, delayTicks + marginTicks + st(8)) >= 0) {
+            return delayTicks;
+        }
+        for (int earlierDelay = std::max(1, delayTicks - marginTicks); earlierDelay < delayTicks; ++earlierDelay) {
+            if (orbFireTick(gameLayer, player1, player2, isDual, earlierDelay, ringObject, delayTicks + st(8)) >= 0) {
+                return earlierDelay;
+            }
+        }
+        return delayTicks;
+    }
+
     int alignOrb(PlayLayer* gameLayer, PlayerObject* player1, PlayerObject* player2, bool isDual, int horizonTicks, int releaseAfterTicks, int learnedDelay, int stageDelayTicks, int* landingTick, bool protectGroundedJump) {
         int searchWindowTicks = st(std::clamp(state.orbWindowTicks, 1, 64));
         // how far a press that already takes its ring may be moved, and how long a learned delay
@@ -13714,8 +13751,7 @@ finally {
         // an early press that would miss its ring is not held to this: it waits for the ring as
         // long as the stage allows, or a tap let go before the ring would do nothing at all
         auto orbDelayLimitFor = [&](RingObject* ringObject) {
-            int const windowTicks = st(std::clamp(state.orbWindowTicks + orbWindowOffsetForRing(ringObject), 1, 64));
-            return std::min(windowTicks, stageDelayTicks);
+            return orbDelayLimit(ringObject, stageDelayTicks);
         };
         int foundTick = 0;
         SimEnd simulationEnd;
@@ -13746,11 +13782,15 @@ finally {
                 int confirmResult = simulate(gameLayer, player1, player2, isDual, learnedDelay, true, horizonTicks, holdTicks, horizonTicks, &simulationEnd);
                 if (state.pressOrbRingObject && confirmResult >= horizonTicks
                     && (!protectGroundedJump || state.simPressGrounded)) {
-                    *landingTick = confirmResult;
-                    state.intendedOrbObject = state.pressOrbRingObject;
-                    state.orbAlignedHoldTicks = holdTicks;
-                    state.orbClickEnabled = state.assumeOrbHits;
-                    return learnedDelay;
+                    RingObject* learnedRing = state.pressOrbRingObject;
+                    // at the edge of this orb the delay is looked up again below
+                    if (keepOffOrbEdge(gameLayer, player1, player2, isDual, learnedDelay, learnedRing) == learnedDelay) {
+                        *landingTick = confirmResult;
+                        state.intendedOrbObject = learnedRing;
+                        state.orbAlignedHoldTicks = holdTicks;
+                        state.orbClickEnabled = state.assumeOrbHits;
+                        return learnedDelay;
+                    }
                 }
             }
         }
@@ -13893,6 +13933,9 @@ finally {
         }
         else if (foundTick > 0 && targetProbe) {
             state.intendedOrbObject = targetProbe->ringObject;
+        }
+        if (foundTick > 0 && state.intendedOrbObject) {
+            foundTick = keepOffOrbEdge(gameLayer, player1, player2, isDual, foundTick, state.intendedOrbObject);
         }
         if (foundTick > 0) {
             // candidates were found with an unlimited hold so jump -> orb arcs count:
@@ -14405,6 +14448,34 @@ finally {
                 sendButton(playLayer, false);
             }
         }
+        // a new click normally waits as long as the one before it, which on a long stage is up to a
+        // second. when it would take an orb by itself, that wait carries it past the orb: drop what
+        // is still waiting and judge the new click on its own
+        if (isDown && !state.queuedInputs.empty() && state.orbAlignEnabled && state.smartEnabled
+            && !isFlying(player1) && !(player2 && isFlying(player2))
+            && !player1->m_isRobot && !player1->m_isSpider && !(player2 && (player2->m_isRobot || player2->m_isSpider))) {
+            bool takesOrb = false;
+            if (state.hasAppliedInput) {
+                // the last press was sent and only its release is waiting
+                takesOrb = isOrbUnderClick && state.queuedInputs.size() == 1 && !state.queuedInputs.front().isDown;
+            }
+            else {
+                SimEnd orbClickEnd;
+                int const orbClickTicks = st(std::clamp(state.orbWindowTicks, 1, 64)) + 1;
+                simulate(playLayer, player1, player2, isDual, 0, true, orbClickTicks, -1, orbClickTicks, &orbClickEnd);
+                takesOrb = state.pressOrbFiredTick >= 0 && orbRingEnabled(state.pressOrbRingObject);
+            }
+            if (takesOrb) {
+                state.queuedInputs.clear();
+                state.inputShiftTicks = 0;
+                state.releaseShiftTicks = 0;
+                state.orbHoldFloorTicks = -1;
+                state.orbPressDeliveredTick = -1;
+                if (state.hasAppliedInput) {
+                    sendButton(playLayer, false);
+                }
+            }
+        }
         if (!state.queuedInputs.empty()) {
             int afterTicks = state.queuedInputs.back().ticksRemaining;
             int delayTicks = state.inputShiftTicks - earlyTicks;
@@ -14613,16 +14684,30 @@ finally {
 
         // a click that takes an orb when it is played right away was meant for that orb. a delay
         // that survives by going past the orb would make the click look like it never registered.
-        // both runs keep the button down, because the player may do that too
+        // both runs keep the button down, because the player may do that too. a delay that fires the
+        // orb later than its window allows feels just as lost
         if (state.heldOrbTick >= 0) {
-            SimEnd orbCheckEnd;
-            int const orbCheckTicks = state.heldOrbTick + st(8);
-            simulate(playLayer, player1, player2, isDual, savedTick, true, orbCheckTicks, -1, orbCheckTicks, &orbCheckEnd);
-            if (state.pressOrbRingObject != state.heldOrbObject || state.pressOrbFiredTick < 0) {
+            int const latestFireTick = state.heldOrbTick + orbDelayLimit(state.heldOrbObject, maxDelayTicks);
+            int const fireTick = orbFireTick(playLayer, player1, player2, isDual, savedTick, state.heldOrbObject, std::max(savedTick, latestFireTick));
+            if (fireTick < 0 || fireTick > latestFireTick) {
                 say("orb click kept: +{}t would have skipped the orb", savedTick);
                 holdPressUntilOrb();
                 state.hasAppliedInput = isDown;
                 return false;
+            }
+        }
+
+        // the search may have picked the last tick on an orb, see ORB_EDGE_MARGIN_TICKS
+        if (isGroundPress && (!isGrounded || isOrbUnderClick)) {
+            SimEnd edgeEnd;
+            int const edgeTicks = st(8);
+            simulate(playLayer, player1, player2, isDual, savedTick, true, edgeTicks, -1, edgeTicks, &edgeEnd);
+            if (auto* firedRing = state.pressOrbRingObject; firedRing && state.pressOrbFiredTick >= 0) {
+                int const saferTick = keepOffOrbEdge(playLayer, player1, player2, isDual, savedTick, firedRing);
+                if (savedOrbHoldFloorTicks > 0) {
+                    savedOrbHoldFloorTicks += savedTick - saferTick;
+                }
+                savedTick = saferTick;
             }
         }
 
