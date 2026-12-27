@@ -1339,6 +1339,8 @@ namespace {
             { "appear in geode modlist", "aparecer en la lista de geode", "hiện trong danh sách geode", "показывать в списке geode" },
             { "set a panel key first", "asigna antes una tecla", "hãy đặt phím mở bảng", "сначала задайте клавишу" },
             { "turn on a panel button first", "activa antes un botón", "hãy bật nút mở bảng", "сначала включите кнопку" },
+            { "auto update", "actualización automática", "tự động cập nhật", "автообновление" },
+            { "download failed: the file is not a newer version", "descarga fallida: el archivo no es una versión más nueva", "tải thất bại: tệp không phải phiên bản mới hơn", "ошибка загрузки: файл не новее установленной версии" },
             // buttons and status
             { "import", "importar", "nhập", "импорт" },
             { "export", "exportar", "xuất", "экспорт" },
@@ -2618,12 +2620,16 @@ finally {
     // are always drawn flat: the glass shaders sample a backdrop only the open panel captures
     constexpr float CARD_SCALE = 0.62f;
 
-    void drawCard(CCNode* parent, float width, float height) {
-        if (auto* card = makeDrawNode()) {
-            drawCurvedRectFlat(card, CCRect(0.f, 0.f, width, height), 20.f, color4(getUISurfaceColor(), 250), color4(accentColor(), 120), 1.5f);
-            parent->addChild(card, 0);
-        }
-    }
+    constexpr float CARD_HEADER = 66.f;
+    constexpr float CARD_PADDING = 28.f;
+    constexpr float CARD_TITLE_SCALE = 0.56f;
+
+    // the panel in small: the same shell with its glow, the logo and a title. defined with the rest
+    // of the panel's drawing below
+    void drawCard(CCNode* parent, float width, float height);
+    CCLabelBMFont* addCardHeader(CCNode* parent, float width, float height, std::string const& title);
+    void drawCardButton(CCNode* parent, float width, float height, std::string const& text, bool isFilled, std::string const& iconPath = "");
+    void drawAccentBar(CCDrawNode* node, CCRect const& rect);
 
     ccColor3B cardTextColor() {
         return mixColor(onSurfaceStrong(), getUISurfaceColor(), 0.28f);
@@ -2649,10 +2655,11 @@ finally {
 
     protected:
         static constexpr float WIDTH = 540.f;
-        static constexpr float PADDING = 30.f;
-        static constexpr float TEXT_SCALE = 0.66f;
-        static constexpr float LINE_HEIGHT = 27.f;
-        static constexpr float BUTTON_HEIGHT = 42.f;
+        static constexpr float PADDING = CARD_PADDING;
+        static constexpr float TEXT_SCALE = 0.62f;
+        static constexpr float LINE_HEIGHT = 26.f;
+        static constexpr float BUTTON_HEIGHT = 38.f;
+        static constexpr float CLOSE_SIZE = 32.f;
 
         Choice m_onChoice;
         bool m_isChosen = false;
@@ -2688,7 +2695,7 @@ finally {
             // an empty line only separates paragraphs, so it takes half the room
             float textHeight = 0.f;
             for (auto const& line : lines) { textHeight += line.empty() ? LINE_HEIGHT * 0.5f : LINE_HEIGHT; }
-            float const height = 74.f + textHeight + 18.f + BUTTON_HEIGHT + 24.f;
+            float const height = CARD_HEADER + 18.f + textHeight + 20.f + BUTTON_HEIGHT + 22.f;
             if (!Popup::init(WIDTH * CARD_SCALE, height * CARD_SCALE)) {
                 return false;
             }
@@ -2698,53 +2705,53 @@ finally {
 
             auto* root = CCNode::create();
             root->setScale(CARD_SCALE);
+            root->setContentSize(CCSize(WIDTH, height));
             m_mainLayer->addChild(root, 1);
             drawCard(root, WIDTH, height);
-            if (auto* titleLabel = makeLabel(title, true, 0.62f, accentColor())) {
-                fitLabelToWidth(titleLabel, WIDTH - PADDING * 2.f);
-                titleLabel->setPosition(CCPoint(WIDTH * 0.5f, height - 42.f));
-                root->addChild(titleLabel, 1);
-            }
-            float y = height - 74.f;
+            addCardHeader(root, WIDTH - CLOSE_SIZE - 8.f, height, title);
+            float y = height - CARD_HEADER - 18.f;
             for (auto const& line : lines) {
                 float const lineHeight = line.empty() ? LINE_HEIGHT * 0.5f : LINE_HEIGHT;
                 auto* label = line.empty() ? nullptr : makeLabel(line, false, TEXT_SCALE, cardTextColor());
                 if (label) {
                     fitLabelToWidth(label, WIDTH - PADDING * 2.f);
-                    label->setPosition(CCPoint(WIDTH * 0.5f, y - lineHeight * 0.5f));
-                    root->addChild(label, 1);
+                    label->setAnchorPoint(CCPoint(0.f, 0.5f));
+                    label->setPosition(CCPoint(PADDING, y - lineHeight * 0.5f));
+                    root->addChild(label, 2);
                 }
                 y -= lineHeight;
             }
 
-            float const buttonY = 24.f + BUTTON_HEIGHT * 0.5f;
-            if (actionText.empty()) {
-                addButton(closeText, true, WIDTH * 0.5f, buttonY, 200.f, menu_selector(AfterflowAlert::onCloseButton));
+            // from the right: the button that does something, then the one that only closes
+            float right = WIDTH - PADDING;
+            float const buttonY = 22.f;
+            float const room = WIDTH - PADDING * 2.f;
+            if (!actionText.empty()) {
+                right -= addButton(actionText, true, right, buttonY, room * 0.55f, menu_selector(AfterflowAlert::onActionButton)) + 10.f;
             }
-            else {
-                float const buttonWidth = (WIDTH - PADDING * 2.f - 16.f) * 0.5f;
-                addButton(closeText, false, PADDING + buttonWidth * 0.5f, buttonY, buttonWidth, menu_selector(AfterflowAlert::onCloseButton));
-                addButton(actionText, true, WIDTH - PADDING - buttonWidth * 0.5f, buttonY, buttonWidth, menu_selector(AfterflowAlert::onActionButton));
-            }
+            addButton(closeText, actionText.empty(), right, buttonY, room * 0.42f, menu_selector(AfterflowAlert::onCloseButton));
+            addFace(CLOSE_SIZE, CLOSE_SIZE, "", false, "x.png"_spr, WIDTH - PADDING - CLOSE_SIZE * 0.5f + 6.f, height - CARD_HEADER * 0.5f,
+                menu_selector(AfterflowAlert::onCloseButton));
             return true;
         }
 
-        void addButton(std::string const& text, bool isFilled, float x, float y, float width, cocos2d::SEL_MenuHandler handler) {
+        // as wide as its text, with its right end at x. returns the width
+        float addButton(std::string const& text, bool isFilled, float x, float y, float maxWidth, cocos2d::SEL_MenuHandler handler) {
+            float width = 112.f;
+            if (auto* ruler = makeLabel(text, false, TEXT_SCALE, onSurfaceStrong())) {
+                width = std::clamp(ruler->getContentSize().width * ruler->getScale() + 40.f, width, maxWidth);
+            }
+            addFace(width, BUTTON_HEIGHT, text, isFilled, "", x - width * 0.5f, y + BUTTON_HEIGHT * 0.5f, handler);
+            return width;
+        }
+
+        void addFace(float width, float height, std::string const& text, bool isFilled, std::string const& iconPath, float x, float y, cocos2d::SEL_MenuHandler handler) {
             auto* face = CCNode::create();
-            face->setContentSize(CCSize(width * CARD_SCALE, BUTTON_HEIGHT * CARD_SCALE));
+            face->setContentSize(CCSize(width * CARD_SCALE, height * CARD_SCALE));
             auto* art = CCNode::create();
             art->setScale(CARD_SCALE);
             face->addChild(art);
-            if (auto* background = makeDrawNode()) {
-                drawCurvedRectFlat(background, CCRect(0.f, 0.f, width, BUTTON_HEIGHT), 12.f,
-                    isFilled ? color4(accentColor(), 255) : panelTint(14), isFilled ? color4(accentColor(), 255) : panelTint(44), 1.f);
-                art->addChild(background);
-            }
-            if (auto* label = makeLabel(text, false, 0.68f, isFilled ? onAccentColor() : onSurfaceStrong())) {
-                fitLabelToWidth(label, width - 20.f);
-                label->setPosition(CCPoint(width * 0.5f, BUTTON_HEIGHT * 0.5f));
-                art->addChild(label, 1);
-            }
+            drawCardButton(art, width, height, text, isFilled, iconPath);
             auto* item = CCMenuItemSpriteExtra::create(face, this, handler);
             item->m_scaleMultiplier = 1.06f;
             item->setPosition(CCPoint(x * CARD_SCALE, y * CARD_SCALE));
@@ -2927,6 +2934,19 @@ finally {
     // the release ships one package, for gd 2.2091 on geode 6
     constexpr char const* UPDATE_ASSET_URL =
         "https://github.com/afterflow-gd/afterflow/releases/latest/download/afterflow.prsevend.geode";
+    // the same two files on our own site, for when github does not answer
+    constexpr char const* SITE_URL = "https://afterflow.org";
+    constexpr char const* SITE_VERSION_URL = "https://afterflow.org/download/version.txt";
+    constexpr char const* SITE_ASSET_URL = "https://afterflow.org/download/afterflow.prsevend.geode";
+
+    constexpr char const* AUTO_UPDATE = "auto-update";
+    // the last version that was installed without asking. every version gets one try, so an update
+    // that does not work out can neither repeat on every start nor restart the game in a loop
+    constexpr char const* AUTO_UPDATE_TRIED = "auto-update-tried";
+
+    bool isAutoUpdateOn() {
+        return Mod::get()->getSavedValue<bool>(AUTO_UPDATE, true);
+    }
 
     std::string cleanVersion(std::string versionText) {
         auto isWhitespace = [](char character) {
@@ -2960,10 +2980,10 @@ finally {
     }
 
     constexpr float UPDATE_PANEL_WIDTH = 540.f;
-    constexpr float UPDATE_PANEL_HEIGHT = 250.f;
-    constexpr float UPDATE_BAR_WIDTH = 460.f;
-    constexpr float UPDATE_BAR_HEIGHT = 14.f;
-    constexpr float UPDATE_BAR_Y = 66.f;
+    constexpr float UPDATE_PANEL_HEIGHT = 256.f;
+    constexpr float UPDATE_BAR_WIDTH = UPDATE_PANEL_WIDTH - CARD_PADDING * 2.f;
+    constexpr float UPDATE_BAR_HEIGHT = 10.f;
+    constexpr float UPDATE_BAR_Y = 70.f;
     constexpr double UPDATE_RESTART_SECONDS = 3.0;
 
     class UpdateOverlayLayer : public cocos2d::CCLayerColor {
@@ -3040,10 +3060,10 @@ finally {
         fitLabelToWidth(label, UPDATE_BAR_WIDTH);
     }
 
-    void setUpdateTitle(std::string const& text) { setUpdateLabel(updateOverlay.titleLabel, 0.58f, text); }
-    void setUpdateBigText(std::string const& text) { setUpdateLabel(updateOverlay.bigLabel, 1.25f, text); }
-    void setUpdateStatus(std::string const& text) { setUpdateLabel(updateOverlay.statusLabel, 0.62f, text); }
-    void setUpdateHint(std::string const& text) { setUpdateLabel(updateOverlay.hintLabel, 0.56f, text); }
+    void setUpdateTitle(std::string const& text) { setUpdateLabel(updateOverlay.titleLabel, CARD_TITLE_SCALE, text); }
+    void setUpdateBigText(std::string const& text) { setUpdateLabel(updateOverlay.bigLabel, 0.95f, text); }
+    void setUpdateStatus(std::string const& text) { setUpdateLabel(updateOverlay.statusLabel, 0.6f, text); }
+    void setUpdateHint(std::string const& text) { setUpdateLabel(updateOverlay.hintLabel, 0.54f, text); }
 
     void setUpdateBar(float fraction) {
         if (!updateOverlay.barFill) {
@@ -3052,14 +3072,7 @@ finally {
         updateOverlay.barFill->clear();
         float const filledWidth = UPDATE_BAR_WIDTH * std::clamp(fraction, 0.f, 1.f);
         if (filledWidth > 0.5f) {
-            drawCurvedRectFlat(
-                updateOverlay.barFill,
-                CCRect(0.f, 0.f, filledWidth, UPDATE_BAR_HEIGHT),
-                UPDATE_BAR_HEIGHT * 0.5f,
-                color4(accentColor(), 255),
-                ccc4f(0.f, 0.f, 0.f, 0.f),
-                0.f
-            );
+            drawAccentBar(updateOverlay.barFill, CCRect(0.f, 0.f, filledWidth, UPDATE_BAR_HEIGHT));
         }
     }
 
@@ -3101,6 +3114,7 @@ finally {
 
         auto* root = cocos2d::CCNode::create();
         root->setScale(CARD_SCALE);
+        root->setContentSize(CCSize(UPDATE_PANEL_WIDTH, UPDATE_PANEL_HEIGHT));
         root->setPosition(CCPoint(
             (winSize.width - UPDATE_PANEL_WIDTH * CARD_SCALE) * 0.5f,
             (winSize.height - UPDATE_PANEL_HEIGHT * CARD_SCALE) * 0.5f
@@ -3108,18 +3122,20 @@ finally {
         layer->addChild(root, 1);
         drawCard(root, UPDATE_PANEL_WIDTH, UPDATE_PANEL_HEIGHT);
 
-        auto addLabel = [root](bool isDisplay, ccColor3B color, float y) {
+        auto addLabel = [root](bool isDisplay, ccColor3B color, float x, float anchor, float y) {
             auto* label = makeLabel(" ", isDisplay, 1.f, color);
             if (label) {
-                label->setPosition(CCPoint(UPDATE_PANEL_WIDTH * 0.5f, y));
+                label->setAnchorPoint(CCPoint(anchor, 0.5f));
+                label->setPosition(CCPoint(x, y));
                 root->addChild(label, 2);
             }
             return label;
         };
-        updateOverlay.titleLabel = addLabel(true, onSurfaceStrong(), 212.f);
-        updateOverlay.bigLabel = addLabel(true, accentColor(), 156.f);
-        updateOverlay.statusLabel = addLabel(false, cardTextColor(), 104.f);
-        updateOverlay.hintLabel = addLabel(false, cardTextColor(), 34.f);
+        // the number and what it means share a line above the bar
+        updateOverlay.titleLabel = addCardHeader(root, UPDATE_PANEL_WIDTH, UPDATE_PANEL_HEIGHT, " ");
+        updateOverlay.bigLabel = addLabel(true, accentColor(), CARD_PADDING, 0.f, 130.f);
+        updateOverlay.statusLabel = addLabel(false, cardTextColor(), UPDATE_PANEL_WIDTH - CARD_PADDING, 1.f, 122.f);
+        updateOverlay.hintLabel = addLabel(false, cardTextColor(), CARD_PADDING, 0.f, 36.f);
 
         CCPoint const barOrigin((UPDATE_PANEL_WIDTH - UPDATE_BAR_WIDTH) * 0.5f, UPDATE_BAR_Y);
         if (auto* track = makeDrawNode()) {
@@ -3237,9 +3253,33 @@ finally {
         return package.extractTo(binaryName.view(), binariesDir / binaryName.view());
     }
 
-    void startUpdateDownload(std::string const& latestVersion) {
+    // what is wrong with a downloaded package, or nothing when it is afterflow in a newer version
+    std::string packageProblem(ByteVector const& packageBytes) {
+        auto const notAfterflow = tr("download failed: response is not an afterflow package");
+        auto package = file::Unzip::create(packageBytes);
+        if (package.isErr()) {
+            return notAfterflow;
+        }
+        auto const infoBytes = package.unwrap().extract("mod.json");
+        if (infoBytes.isErr()) {
+            return notAfterflow;
+        }
+        auto const& infoText = infoBytes.unwrap();
+        auto const info = matjson::parse(std::string(infoText.begin(), infoText.end()));
+        if (info.isErr() || info.unwrap()["id"].asString().unwrapOr("") != Mod::get()->getID()) {
+            return notAfterflow;
+        }
+        auto const version = cleanVersion(info.unwrap()["version"].asString().unwrapOr(""));
+        if (!isNewerVersion(version, cleanVersion(Mod::get()->getVersion().toVString()))) {
+            return tr("download failed: the file is not a newer version");
+        }
+        return "";
+    }
+
+    // false when it could not start
+    bool startUpdateDownload(std::string const& latestVersion, std::string const& assetUrl) {
         if (updateOverlay.isActive) {
-            return;
+            return false;
         }
         updateOverlay.isActive = true;
         updateOverlay.phase = UpdatePhase::Downloading;
@@ -3250,10 +3290,9 @@ finally {
         if (!showUpdateOverlay()) {
             updateOverlay.isActive = false;
             log::warn("afterflow: update overlay could not be shown, download not started");
-            return;
+            return false;
         }
 
-        std::string assetUrl = UPDATE_ASSET_URL;
         say("downloading update from {} (target v{})", assetUrl, latestVersion);
 
         auto request = web::WebRequest();
@@ -3298,6 +3337,10 @@ finally {
                 }
 
                 geode::queueInMainThread([bytes] {
+                    if (auto const problem = packageProblem(bytes); !problem.empty()) {
+                        failUpdateDownload(problem);
+                        return;
+                    }
                     updateOverlay.phase = UpdatePhase::Installing;
 
                     auto packagePath = Mod::get()->getPackagePath();
@@ -3316,11 +3359,13 @@ finally {
                 });
             }
         );
+        return true;
     }
 
     struct UpdateNotice {
         bool isShown = false;
         std::string urlText;
+        std::string assetUrl;
         std::string installedVersion;
         std::string latestVersion;
     } pendingUpdateNotice;
@@ -3351,15 +3396,27 @@ finally {
         if (auto* gameLayer = GameManager::get()->m_playLayer; gameLayer && !gameLayer->m_isPaused) {
             return false;
         }
-        pendingUpdateNotice.isShown = true;
         auto latestVersion = pendingUpdateNotice.latestVersion;
+        auto assetUrl = pendingUpdateNotice.assetUrl;
+        // it restarts the game, so it only installs on its own from the main menu
+        if (isAutoUpdateOn() && childByType<MenuLayer>(menuScene)
+            && Mod::get()->getSavedValue<std::string>(AUTO_UPDATE_TRIED) != latestVersion) {
+            if (!startUpdateDownload(latestVersion, assetUrl)) {
+                return false;
+            }
+            pendingUpdateNotice.isShown = true;
+            Mod::get()->setSavedValue<std::string>(AUTO_UPDATE_TRIED, latestVersion);
+            (void)Mod::get()->saveData();
+            return true;
+        }
+        pendingUpdateNotice.isShown = true;
         AfterflowAlert::open(
             tr("update available"),
             trFormat(tr("v{0} installed, latest is v{1}"), pendingUpdateNotice.installedVersion, pendingUpdateNotice.latestVersion),
             tr("dismiss"), tr("update"),
-            [latestVersion](bool isUpdate) {
+            [latestVersion, assetUrl](bool isUpdate) {
                 if (isUpdate) {
-                    startUpdateDownload(latestVersion);
+                    startUpdateDownload(latestVersion, assetUrl);
                     return;
                 }
                 if (auto* menuScene = CCScene::get()) {
@@ -3382,8 +3439,12 @@ finally {
         return response.code() == 200;
     }
 
-    void announceUpdate(std::string const& installedVersion, std::string const& latestVersion, bool hasPrefixedTag) {
-        auto updateUrlText = tagUrlFor(latestVersion, hasPrefixedTag);
+    void announceUpdate(
+        std::string const& installedVersion,
+        std::string const& latestVersion,
+        std::string const& updateUrlText,
+        std::string const& assetUrl
+    ) {
         say("out of date: v{} installed, latest is {}", installedVersion, latestVersion);
         say("update at {}", updateUrlText);
         log::warn("afterflow is out of date: v{} installed, latest is {}", installedVersion, latestVersion);
@@ -3392,6 +3453,7 @@ finally {
         pendingUpdateNotice.installedVersion = installedVersion;
         pendingUpdateNotice.latestVersion = latestVersion;
         pendingUpdateNotice.urlText = updateUrlText;
+        pendingUpdateNotice.assetUrl = assetUrl;
         bool const wasAsked = g_isManualUpdateCheck;
         finishManualUpdateCheck("", true);
         showUpdatePopup(wasAsked);
@@ -3407,7 +3469,7 @@ finally {
             [isLoud, installedVersion, latestVersion](web::WebResponse plainResponse) {
                 if (tagPageExists(plainResponse)) {
                     geode::queueInMainThread([installedVersion, latestVersion] {
-                        announceUpdate(installedVersion, latestVersion, false);
+                        announceUpdate(installedVersion, latestVersion, tagUrlFor(latestVersion, false), UPDATE_ASSET_URL);
                     });
                     return;
                 }
@@ -3416,7 +3478,7 @@ finally {
                     [isLoud, installedVersion, latestVersion](web::WebResponse prefixedResponse) {
                         if (tagPageExists(prefixedResponse)) {
                             geode::queueInMainThread([installedVersion, latestVersion] {
-                                announceUpdate(installedVersion, latestVersion, true);
+                                announceUpdate(installedVersion, latestVersion, tagUrlFor(latestVersion, true), UPDATE_ASSET_URL);
                             });
                             return;
                         }
@@ -3435,6 +3497,80 @@ finally {
         );
     }
 
+    void askSiteForVersion(bool isLoud, std::string const& installedVersion);
+
+    // runs on a web worker, so everything that touches the ui is queued to the main thread
+    void readVersionReply(web::WebResponse const& webResponse, bool isLoud, std::string const& installedVersion, bool isFromSite) {
+        if (!webResponse.ok() && !isFromSite) {
+            askSiteForVersion(isLoud, installedVersion);
+            return;
+        }
+        auto const checkFailed = [] {
+            geode::queueInMainThread([] { finishManualUpdateCheck(tr("update check failed"), false); });
+        };
+        if (!webResponse.ok()) {
+            checkFailed();
+            if (isLoud) {
+                int code = webResponse.code();
+                geode::queueInMainThread([code, installedVersion] {
+                    say("version check failed (http {}), installed v{}", code, installedVersion);
+                });
+            }
+            return;
+        }
+
+        auto responseBody = webResponse.string();
+        if (!responseBody.isOk()) {
+            checkFailed();
+            if (isLoud) {
+                geode::queueInMainThread([] {
+                    say("version check failed: empty response");
+                });
+            }
+            return;
+        }
+
+        auto latestVersion = cleanVersion(responseBody.unwrap());
+        if (latestVersion.empty()) {
+            checkFailed();
+            if (isLoud) {
+                geode::queueInMainThread([] {
+                    say("version check: version.txt is empty");
+                });
+            }
+            return;
+        }
+
+        if (!isNewerVersion(latestVersion, installedVersion)) {
+            geode::queueInMainThread([installedVersion] {
+                finishManualUpdateCheck(trFormat(tr("up to date (v{0})"), installedVersion), true);
+            });
+            if (isLoud) {
+                geode::queueInMainThread([installedVersion] {
+                    say("version check: up to date (v{})", installedVersion);
+                });
+            }
+            return;
+        }
+
+        if (isFromSite) {
+            geode::queueInMainThread([installedVersion, latestVersion] {
+                announceUpdate(installedVersion, latestVersion, SITE_URL, SITE_ASSET_URL);
+            });
+            return;
+        }
+        checkUpdateTag(isLoud, installedVersion, latestVersion);
+    }
+
+    void askSiteForVersion(bool isLoud, std::string const& installedVersion) {
+        async::spawn(
+            web::WebRequest().timeout(asp::Duration::fromSecs(15)).get(SITE_VERSION_URL),
+            [isLoud, installedVersion](web::WebResponse webResponse) {
+                readVersionReply(webResponse, isLoud, installedVersion, true);
+            }
+        );
+    }
+
     void checkForUpdates(bool isLoud) {
         static bool hasChecked = false;
         static auto lastCheckTime = std::chrono::steady_clock::now() - std::chrono::minutes(11);
@@ -3448,59 +3584,8 @@ finally {
         auto installedVersion = cleanVersion(Mod::get()->getVersion().toVString());
         async::spawn(
             web::WebRequest().timeout(asp::Duration::fromSecs(15)).get(VERSION_URL),
-            // say() touches UI/settings state: this callback runs on a web
-            // worker, so every say() is queued to the main thread (the
-            // download callbacks below already do this)
             [isLoud, installedVersion](web::WebResponse webResponse) {
-                auto const checkFailed = [] {
-                    geode::queueInMainThread([] { finishManualUpdateCheck(tr("update check failed"), false); });
-                };
-                if (!webResponse.ok()) {
-                    checkFailed();
-                    if (isLoud) {
-                        int code = webResponse.code();
-                        geode::queueInMainThread([code, installedVersion] {
-                            say("version check failed (http {}), installed v{}", code, installedVersion);
-                        });
-                    }
-                    return;
-                }
-
-                auto responseBody = webResponse.string();
-                if (!responseBody.isOk()) {
-                    checkFailed();
-                    if (isLoud) {
-                        geode::queueInMainThread([] {
-                            say("version check failed: empty response");
-                        });
-                    }
-                    return;
-                }
-
-                auto latestVersion = cleanVersion(responseBody.unwrap());
-                if (latestVersion.empty()) {
-                    checkFailed();
-                    if (isLoud) {
-                        geode::queueInMainThread([] {
-                            say("version check: version.txt is empty");
-                        });
-                    }
-                    return;
-                }
-
-                if (!isNewerVersion(latestVersion, installedVersion)) {
-                    geode::queueInMainThread([installedVersion] {
-                        finishManualUpdateCheck(trFormat(tr("up to date (v{0})"), installedVersion), true);
-                    });
-                    if (isLoud) {
-                        geode::queueInMainThread([installedVersion] {
-                            say("version check: up to date (v{})", installedVersion);
-                        });
-                    }
-                    return;
-                }
-
-                checkUpdateTag(isLoud, installedVersion, latestVersion);
+                readVersionReply(webResponse, isLoud, installedVersion, false);
             }
         );
     }
@@ -4175,32 +4260,32 @@ finally {
     constexpr int THEME_COUNT = CLASSIC_THEME_COUNT + GRADIENT_THEME_COUNT + SEASONAL_THEME_COUNT;
     // no longer offered, but still known, so a panel that uses one keeps its gradient and name
     constexpr int RETIRED_THEME_COUNT = 6;
-    // one strip of colour dots for the classic themes, a glowing gradient strip below it and the
-    // seasonal strip under that. the hit boxes are exactly one row tall, so they never overlap
-    constexpr float SWATCH_PITCH = 37.f;
-    constexpr float SWATCH_RADIUS = 7.f;
-    constexpr float SWATCH_HIT = 28.f;
-    constexpr float SWATCH_ROW_STEP = 26.f;
-    constexpr float SWATCH_X = 132.f;
-    constexpr float SWATCH_Y = 136.f;
-    constexpr float GRADIENT_SWATCH_RADIUS = 8.5f;
-    constexpr float GRADIENT_SWATCH_Y = SWATCH_Y - SWATCH_ROW_STEP;
-    constexpr float SEASONAL_SWATCH_Y = GRADIENT_SWATCH_Y - SWATCH_ROW_STEP;
-    // the gradient caption sits to the left of its strip, which runs from there to the end of
-    // the classic strip above it. the seasonal strip shares its columns
-    constexpr float GRADIENT_SWATCH_START_X = CONTENT_X + 84.f;
-    constexpr float GRADIENT_CAPTION_WIDTH = 80.f;
-    constexpr float GRADIENT_SWATCH_PITCH =
-        (SWATCH_X + SWATCH_PITCH * static_cast<float>(CLASSIC_THEME_COUNT - 1) - GRADIENT_SWATCH_START_X)
-        / static_cast<float>(GRADIENT_THEME_COUNT - 1);
-    constexpr float THEME_LABEL_Y = 161.f;
+    // the theme, then the four settings. mobile adds the shadow toggle below them and packs its rows
+    // a little tighter to keep clear of the buttons
+    constexpr float SETTINGS_ROW_TOP = 348.f;
+    constexpr float SETTINGS_ROW_STEP = 32.f;
+    constexpr float SETTINGS_ROW_HEIGHT = 26.f;
+    constexpr float SETTINGS_MOBILE_ROW_STEP = 38.f;
+    constexpr float SETTINGS_MOBILE_ROW_HEIGHT = 31.f;
+    // answers to import, export and update appear between the list and those buttons
+    constexpr float SETTINGS_STATUS_Y = 98.f;
 
-    constexpr float SETTINGS_ROW_Y[4] = { 344.f, 296.f, 248.f, 200.f };
-    // mobile adds the shadow toggle row, so the same four settings rows plus the toggle
-    // pack into slightly shorter rows to keep clear of the theme strip and config buttons
-    constexpr float SETTINGS_MOBILE_ROW_Y[5] = { 344.f, 306.f, 268.f, 230.f, 192.f };
-    constexpr float SETTINGS_ROW_HEIGHT = 42.f;
-    constexpr float SETTINGS_MOBILE_ROW_HEIGHT = 34.f;
+    // the theme picker: a sheet over the panel with a tab for each kind of theme
+    constexpr int THEME_GROUP_COUNT = 3;
+    constexpr int THEME_COLUMNS = 5;
+    constexpr float THEME_SHEET_X = 20.f;
+    constexpr float THEME_SHEET_TOP = 430.f;
+    constexpr float THEME_SHEET_WIDTH = DECK_WIDTH - THEME_SHEET_X * 2.f;
+    constexpr float THEME_SHEET_PADDING = 22.f;
+    constexpr float THEME_SHEET_HEADER = 56.f;
+    constexpr float THEME_TAB_HEIGHT = 32.f;
+    constexpr float THEME_TAB_GAP = 8.f;
+    constexpr float THEME_TILE_GAP = 10.f;
+    constexpr float THEME_TILE_WIDTH =
+        (THEME_SHEET_WIDTH - THEME_SHEET_PADDING * 2.f - THEME_TILE_GAP * static_cast<float>(THEME_COLUMNS - 1)) / static_cast<float>(THEME_COLUMNS);
+    constexpr float THEME_TILE_HEIGHT = 82.f;
+
+    constexpr float SETTINGS_ICON_SIZE = 16.f;
     // the settings page is a list of small rows and the page title above it is a display
     // font, which is about 1.6x the body font per scale unit, so the rows have to sit well
     // under the title or the page reads as one block of equally loud text
@@ -4209,7 +4294,6 @@ finally {
     constexpr float SETTINGS_NAME_SCALE = 0.58f;
     constexpr float SETTINGS_VALUE_SCALE = 0.58f;
     constexpr float SETTINGS_STEP_SCALE = 0.56f;
-    constexpr float SETTINGS_CAPTION_SCALE = 0.42f;
     constexpr float SETTINGS_BUTTON_SCALE = 0.62f;
     constexpr int SETTINGS_CELL_COUNT = 4;
     // cells 0 and 1 (panel, font) carry the -/+ steppers, cells 2 (style) and 3 (lang) are plain toggles
@@ -6144,50 +6228,80 @@ finally {
         return CCRect(x, CONFIG_BUTTON_Y - CONFIG_BUTTON_HEIGHT * 0.5f, CONFIG_BUTTON_WIDTH, CONFIG_BUTTON_HEIGHT);
     }
 
-    CCPoint swatchCenter(int index) {
-        if (index < CLASSIC_THEME_COUNT) {
-            return CCPoint(SWATCH_X + static_cast<float>(index) * SWATCH_PITCH, SWATCH_Y);
-        }
-        int const seasonalIndex = index - CLASSIC_THEME_COUNT - GRADIENT_THEME_COUNT;
-        if (seasonalIndex >= 0) {
-            return CCPoint(
-                GRADIENT_SWATCH_START_X + static_cast<float>(seasonalIndex) * GRADIENT_SWATCH_PITCH,
-                SEASONAL_SWATCH_Y
-            );
-        }
-        int const gradientIndex = std::clamp(index - CLASSIC_THEME_COUNT, 0, GRADIENT_THEME_COUNT - 1);
-        return CCPoint(
-            GRADIENT_SWATCH_START_X + static_cast<float>(gradientIndex) * GRADIENT_SWATCH_PITCH,
-            GRADIENT_SWATCH_Y
-        );
+    CCRect settingsRowRect(int row) {
+        float const step = isMobileHost() ? SETTINGS_MOBILE_ROW_STEP : SETTINGS_ROW_STEP;
+        float const height = isMobileHost() ? SETTINGS_MOBILE_ROW_HEIGHT : SETTINGS_ROW_HEIGHT;
+        return CCRect(CONTENT_X, SETTINGS_ROW_TOP - static_cast<float>(row) * step - height * 0.5f, CONTENT_WIDTH, height);
     }
 
-    CCRect swatchRect(int index) {
-        CCPoint const center = swatchCenter(index);
-        return CCRect(
-            center.x - SWATCH_HIT * 0.5f,
-            center.y - SWATCH_ROW_STEP * 0.5f,
-            SWATCH_HIT,
-            SWATCH_ROW_STEP
-        );
+    CCRect themeRowRect() {
+        return settingsRowRect(0);
     }
 
     CCRect settingsCellRect(int index) {
-        // sequential full-width rows, top to bottom in cell-id order: desktop has 48pt pitch,
-        // mobile packs five rows (including shadow toggle) with a slightly tighter pitch
-        if (isMobileHost()) {
-            int const slot = std::clamp(index, 0, 4);
-            float const height = SETTINGS_MOBILE_ROW_HEIGHT;
-            return CCRect(CONTENT_X, SETTINGS_MOBILE_ROW_Y[slot] - height * 0.5f, CONTENT_WIDTH, height);
+        // sequential full-width rows under the theme, top to bottom in cell-id order
+        return settingsRowRect(std::clamp(index, 0, isMobileHost() ? 4 : 3) + 1);
+    }
+
+    int themeGroupStart(int group) {
+        return group <= 0 ? 0 : (group == 1 ? CLASSIC_THEME_COUNT : CLASSIC_THEME_COUNT + GRADIENT_THEME_COUNT);
+    }
+
+    int themeGroupSize(int group) {
+        return group <= 0 ? CLASSIC_THEME_COUNT : (group == 1 ? GRADIENT_THEME_COUNT : SEASONAL_THEME_COUNT);
+    }
+
+    // the retired themes are all gradients
+    int themeGroupOf(int index) {
+        if (index < CLASSIC_THEME_COUNT) {
+            return 0;
         }
-        int const slot = std::clamp(index, 0, 3);
-        return CCRect(CONTENT_X, SETTINGS_ROW_Y[slot] - SETTINGS_ROW_HEIGHT * 0.5f, CONTENT_WIDTH, SETTINGS_ROW_HEIGHT);
+        return index >= themeGroupStart(2) && index < THEME_COUNT ? 2 : 1;
+    }
+
+    // its top stays where it is and the bottom follows the number of rows, so the tabs never move
+    CCRect themeSheetRect(int group) {
+        int const rows = (themeGroupSize(group) + THEME_COLUMNS - 1) / THEME_COLUMNS;
+        float const height = THEME_SHEET_HEADER + 12.f + THEME_TAB_HEIGHT + 14.f
+            + static_cast<float>(rows) * (THEME_TILE_HEIGHT + THEME_TILE_GAP) - THEME_TILE_GAP + THEME_SHEET_PADDING;
+        return CCRect(THEME_SHEET_X, THEME_SHEET_TOP - height, THEME_SHEET_WIDTH, height);
+    }
+
+    CCRect themeSheetCloseRect() {
+        return CCRect(
+            THEME_SHEET_X + THEME_SHEET_WIDTH - THEME_SHEET_PADDING - 26.f,
+            THEME_SHEET_TOP - THEME_SHEET_HEADER * 0.5f - 15.f,
+            30.f,
+            30.f
+        );
+    }
+
+    CCRect themeTabRect(int group) {
+        float const width = (THEME_SHEET_WIDTH - THEME_SHEET_PADDING * 2.f - THEME_TAB_GAP * static_cast<float>(THEME_GROUP_COUNT - 1))
+            / static_cast<float>(THEME_GROUP_COUNT);
+        return CCRect(
+            THEME_SHEET_X + THEME_SHEET_PADDING + static_cast<float>(group) * (width + THEME_TAB_GAP),
+            THEME_SHEET_TOP - THEME_SHEET_HEADER - 12.f - THEME_TAB_HEIGHT,
+            width,
+            THEME_TAB_HEIGHT
+        );
+    }
+
+    // the place of the nth theme of a tab
+    CCRect themeTileRect(int slot) {
+        auto const tabs = themeTabRect(0);
+        return CCRect(
+            tabs.getMinX() + static_cast<float>(slot % THEME_COLUMNS) * (THEME_TILE_WIDTH + THEME_TILE_GAP),
+            tabs.getMinY() - 14.f - THEME_TILE_HEIGHT - static_cast<float>(slot / THEME_COLUMNS) * (THEME_TILE_HEIGHT + THEME_TILE_GAP),
+            THEME_TILE_WIDTH,
+            THEME_TILE_HEIGHT
+        );
     }
 
     CCRect settingsStepRect(int cell, bool plus) {
         auto rect = settingsCellRect(cell);
-        float const size = isMobileHost() ? 30.f : 34.f;
-        float const x = plus ? rect.getMaxX() - 46.f : rect.getMaxX() - 88.f;
+        float const size = isMobileHost() ? 27.f : 20.f;
+        float const x = plus ? rect.getMaxX() - 7.f - size : rect.getMaxX() - 15.f - size * 2.f;
         return CCRect(x, rect.getMidY() - size * 0.5f, size, size);
     }
 
@@ -6200,14 +6314,19 @@ finally {
     }
 
     CCRect modListRect() {
-        // under the config buttons and as wide as one of them: next to the terminal button, or in
-        // its place without it
+        // under the config buttons, next to the terminal button or in its place without it. this one
+        // and the auto update switch share the rest of the row
         float const left = isTerminalButtonShown() ? TERMINAL_X + TERMINAL_WIDTH + CONFIG_BUTTON_GAP : CONTENT_X;
-        return CCRect(left, TERMINAL_Y, CONFIG_BUTTON_WIDTH, TERMINAL_HEIGHT);
+        return CCRect(left, TERMINAL_Y, (CONTENT_RIGHT - left - CONFIG_BUTTON_GAP) * 0.5f, TERMINAL_HEIGHT);
     }
 
-    CCRect modListSwitchRect() {
+    CCRect autoUpdateRect() {
         auto const rect = modListRect();
+        return CCRect(rect.getMaxX() + CONFIG_BUTTON_GAP, rect.getMinY(), rect.size.width, rect.size.height);
+    }
+
+    // the switch at the right end of one of these two
+    CCRect rowSwitchRect(CCRect const& rect) {
         return CCRect(rect.getMaxX() - 32.f, rect.getMidY() - 7.f, 24.f, 14.f);
     }
 
@@ -6407,6 +6526,83 @@ finally {
         auto accent = accentColor();
         int const luminance = accent.r * 299 + accent.g * 587 + accent.b * 114;
         return luminance > 150 * 1000 ? color3(20, 21, 26) : color3(246, 247, 252);
+    }
+
+    void drawCard(CCNode* parent, float width, float height) {
+        auto* card = makeDrawNode();
+        if (!card) {
+            return;
+        }
+        parent->addChild(card, 0);
+        CCRect const rect(0.f, 0.f, width, height);
+        ccColor3B const surface = getUISurfaceColor();
+        ccColor3B const black = color3(0, 0, 0);
+        bool const isGradient = gradientThemeActive();
+        ccColor3B const end = isGradient ? secondaryColor() : accentColor();
+        drawSoftGlow(card, CCRect(0.f, -4.f, width, height), DECK_RADIUS, 26.f, black, black, 0.45f, 10.f);
+        drawSoftGlow(card, rect, DECK_RADIUS, isGradient ? 28.f : 20.f, accentColor(), end, isGradient ? 0.6f : 0.28f, 8.f);
+        drawCurvedRectFlat(card, rect, DECK_RADIUS, color4(surface, 255), color4(accentColor(), 78), 1.2f);
+        CCRect const inner(2.f, 2.f, width - 4.f, height - 4.f);
+        if (isGradient) {
+            drawGradientRoundedFill(card, inner, DECK_RADIUS - 2.f, accentColor(), end, 24);
+        }
+        Mesh sheen;
+        addFill(sheen, inner, DECK_RADIUS - 2.f, [height](CCPoint const& point) {
+            return ccColor4F{ 1.f, 1.f, 1.f, 0.045f * std::clamp(point.y / height, 0.f, 1.f) };
+        });
+        addMesh(card, sheen);
+        drawCurvedRectFlat(card, inner, DECK_RADIUS - 2.f, color4(0, 0, 0, 0), color4(accentColor(), 42), 1.f);
+    }
+
+    CCLabelBMFont* addCardHeader(CCNode* parent, float width, float height, std::string const& title) {
+        constexpr float MARK = 34.f;
+        float const y = height - CARD_HEADER * 0.5f;
+        if (auto* mark = makeGlowingLogo(MARK)) {
+            mark->setPosition(CCPoint(CARD_PADDING + MARK * 0.5f, y));
+            parent->addChild(mark, 2);
+        }
+        if (auto* line = makeDrawNode()) {
+            line->drawSegment(CCPoint(CARD_PADDING, height - CARD_HEADER), CCPoint(parent->getContentSize().width - CARD_PADDING, height - CARD_HEADER), 0.5f, panelTint(26));
+            parent->addChild(line, 1);
+        }
+        auto* label = makeLabel(title, true, CARD_TITLE_SCALE, onSurfaceStrong());
+        if (label) {
+            float const left = CARD_PADDING + MARK + 14.f;
+            fitLabelToWidth(label, width - left - CARD_PADDING);
+            label->setAnchorPoint(CCPoint(0.f, 0.5f));
+            label->setPosition(CCPoint(left, y));
+            parent->addChild(label, 2);
+        }
+        return label;
+    }
+
+    void drawCardButton(CCNode* parent, float width, float height, std::string const& text, bool isFilled, std::string const& iconPath) {
+        ccColor3B const tint = isFilled ? onAccentColor() : softTextColor();
+        if (auto* background = makeDrawNode()) {
+            CCRect const rect(0.f, 0.f, width, height);
+            float const radius = std::min(height * 0.32f, 10.f);
+            if (isFilled) {
+                drawAccentBar(background, rect);
+            }
+            else {
+                drawCurvedRectFlat(background, rect, radius, panelTint(10), panelTint(34), 1.f);
+            }
+            parent->addChild(background, 0);
+        }
+        if (auto* label = text.empty() ? nullptr : makeLabel(text, false, 0.62f, tint)) {
+            fitLabelToWidth(label, width - 24.f);
+            label->setPosition(CCPoint(width * 0.5f, height * 0.5f));
+            parent->addChild(label, 1);
+        }
+        if (auto* icon = makePanelIcon(iconPath, 16.f, tint)) {
+            icon->setPosition(CCPoint(width * 0.5f, height * 0.5f));
+            parent->addChild(icon, 1);
+        }
+    }
+
+    // the accent of the theme, or its gradient
+    void drawAccentBar(CCDrawNode* node, CCRect const& rect) {
+        drawGradientRoundedFill(node, rect, std::min(rect.size.height * 0.5f, 10.f), accentColor(), gradientThemeActive() ? secondaryColor() : accentColor(), 255);
     }
 
     // value labels now swap in place without a scale pop
@@ -6932,13 +7128,7 @@ finally {
                 STAGE_BAR_X - 2.f, STAGE_BAR_WAVE_Y - 18.f,
                 STAGE_BAR_WIDTH + 4.f, STAGE_BAR_ALL_Y - STAGE_BAR_WAVE_Y + 36.f
             );
-            case TF_SWATCHES: return CCRect(
-                SWATCH_X - SWATCH_HIT * 0.5f,
-                SEASONAL_SWATCH_Y - SWATCH_HIT * 0.5f,
-                GRADIENT_SWATCH_START_X + static_cast<float>(GRADIENT_THEME_COUNT - 1) * GRADIENT_SWATCH_PITCH
-                    + SWATCH_HIT * 0.5f - (SWATCH_X - SWATCH_HIT * 0.5f),
-                SWATCH_Y - SEASONAL_SWATCH_Y + SWATCH_HIT
-            );
+            case TF_SWATCHES: return themeRowRect();
             case TF_CONFIG: {
                 auto first = configButtonRect(0);
                 auto second = configButtonRect(1);
@@ -7050,7 +7240,7 @@ finally {
             Terminal,
             StageSlot,
             Tab,
-            Theme,
+            ThemeRow,
             SettingsRow,
             SettingsStep,
             ImportConfig,
@@ -7085,6 +7275,9 @@ finally {
         void applyTheme(int index);
         void buildLogLayer();
         void closeLogLayer();
+        void buildThemeLayer(bool isOpening);
+        void closeThemeLayer();
+        void tapThemeLayer(CCPoint const& point);
         void exportConfig();
         void importConfig();
         void updateModeIcons();
@@ -7255,19 +7448,32 @@ finally {
         CCSprite* m_customRemoveIcon = nullptr;
         CCLabelBMFont* m_settingsHeaderLabel = nullptr;
         CCLabelBMFont* m_pageTitleLabel = nullptr;
-        CCLabelBMFont* m_themeCaptionLabel = nullptr;
+        CCLabelBMFont* m_themeNameLabel = nullptr;
         CCLabelBMFont* m_themeValueLabel = nullptr;
-        CCLabelBMFont* m_themeGlowLabel = nullptr;
+        CCSprite* m_themeIcon = nullptr;
+        CCSprite* m_themeChevronIcon = nullptr;
+        // the colours of the current theme, next to its name
+        CCDrawNode* m_themePreview = nullptr;
+        // the theme picker, while it is open
+        CCNode* m_themeLayer = nullptr;
+        int m_themeGroup = 0;
         CCLabelBMFont* m_shadowToggleLabel = nullptr;
         CCLabelBMFont* m_shadowToggleValueLabel = nullptr;
         CCSprite* m_shadowToggleIcon = nullptr;
-        CCLabelBMFont* m_modListLabel = nullptr;
-        CCDrawNode* m_modListSwitch = nullptr;
-        // where the knob is: 0 is off, 1 is on. below 0 it has not been placed yet
-        float m_modListSwitchMix = -1.f;
-        float m_modListSwitchVel = 0.f;
-        void drawModListSwitch();
+        struct RowSwitch {
+            CCLabelBMFont* label = nullptr;
+            CCDrawNode* node = nullptr;
+            // where the knob is: 0 is off, 1 is on. below 0 it has not been placed yet
+            float mix = -1.f;
+            float vel = 0.f;
+        };
+        RowSwitch m_modListSwitch;
+        RowSwitch m_autoUpdateSwitch;
+        void buildRowSwitch(RowSwitch& row, char const* text, CCRect const& rect, bool isOn);
+        void stepRowSwitch(RowSwitch& row, CCRect const& rect, bool isOn, float dt);
+        void drawRowSwitch(RowSwitch& row, CCRect const& rect);
         void toggleModListEntry();
+        void toggleAutoUpdate();
         CCLabelBMFont* m_settingsNameLabels[SETTINGS_CELL_COUNT] = {};
         CCSprite* m_settingsIcons[SETTINGS_CELL_COUNT] = {};
         CCLabelBMFont* m_settingsValueLabels[SETTINGS_CELL_COUNT] = {};
@@ -7275,10 +7481,7 @@ finally {
         CCSprite* m_settingsStepIcons[4] = {};
         CCSprite* m_settingsChevronIcons[2] = {};
         CCLabelBMFont* m_settingsHintLabel = nullptr;
-        CCLabelBMFont* m_settingsThemeLabels[THEME_COUNT] = {};
         CCDrawNode* m_settingsBar = nullptr;
-        CCDrawNode* m_themeSwatches = nullptr;
-        CCLabelBMFont* m_themeSeasonalLabel = nullptr;
         struct Snowflake {
             float x;
             float y;
@@ -7427,7 +7630,10 @@ finally {
             if (data.action == KeyboardInputData::Action::Press) {
                 // an alert on top of the panel gets the key first
                 m_isEscapeOurs = m_isOpen && !m_popupHidden;
-                if (m_isEscapeOurs) {
+                if (m_isEscapeOurs && m_themeLayer) {
+                    closeThemeLayer();
+                }
+                else if (m_isEscapeOurs) {
                     closePanel();
                 }
                 return m_isEscapeOurs;
@@ -7548,11 +7754,12 @@ finally {
         m_shadowToggleLabel = nullptr;
         m_shadowToggleValueLabel = nullptr;
         m_shadowToggleIcon = nullptr;
-        m_modListLabel = nullptr;
-        m_modListSwitch = nullptr;
+        for (auto* row : { &m_modListSwitch, &m_autoUpdateSwitch }) {
+            row->label = nullptr;
+            row->node = nullptr;
+        }
         m_settingsHintLabel = nullptr;
         m_settingsBar = nullptr;
-        m_themeSwatches = nullptr;
         m_modeIconContainer = nullptr;
         m_configStatusLabel = nullptr;
         m_importButton = nullptr;
@@ -7624,12 +7831,13 @@ finally {
             m_toolsTitleLabels[index] = nullptr;
             m_toolsDescLabels[index] = nullptr;
         }
-        m_themeCaptionLabel = nullptr;
+        m_themeNameLabel = nullptr;
         m_themeValueLabel = nullptr;
-        m_themeGlowLabel = nullptr;
-        m_themeSeasonalLabel = nullptr;
+        m_themeIcon = nullptr;
+        m_themeChevronIcon = nullptr;
+        m_themePreview = nullptr;
+        m_themeLayer = nullptr;
         m_snow = nullptr;
-        for (int index = 0; index < THEME_COUNT; ++index) { m_settingsThemeLabels[index] = nullptr; }
         for (int index = 0; index < SETTINGS_CELL_COUNT; ++index) { m_settingsNameLabels[index] = nullptr; }
         for (int index = 0; index < SETTINGS_CELL_COUNT; ++index) { m_settingsIcons[index] = nullptr; }
         for (int index = 0; index < SETTINGS_CELL_COUNT; ++index) { m_settingsValueLabels[index] = nullptr; }
@@ -8098,7 +8306,9 @@ finally {
                 drawCurvedRect(m_settingsBar, rect, 10.f, panelTint(11), panelTint(28), 1.f);
             }
         }
+        drawCurvedRect(m_settingsBar, themeRowRect(), 10.f, color4(accentColor(), 22), color4(accentColor(), 96), 1.f);
         drawCurvedRect(m_settingsBar, modListRect(), 8.f, panelTint(10), panelTint(32), 1.f);
+        drawCurvedRect(m_settingsBar, autoUpdateRect(), 8.f, panelTint(10), panelTint(32), 1.f);
         if (isMobileHost()) {
             drawCurvedRect(m_settingsBar, shadowToggleRect(), 10.f, panelTint(10), panelTint(32), 1.f);
         }
@@ -8108,32 +8318,35 @@ finally {
             }
         }
 
-        if (auto* themeLabel = makeLabel(tr("theme"), true, SETTINGS_CAPTION_SCALE, faintTextColor())) {
-            themeLabel->setAnchorPoint(CCPoint(0.f, 0.5f));
-            themeLabel->setPosition(CCPoint(CONTENT_X, THEME_LABEL_Y));
-            m_deck->addChild(themeLabel, 3);
-            m_themeCaptionLabel = themeLabel;
-        }
-        if (auto* themeName = makeLabel("", false, SETTINGS_VALUE_SCALE, accentColor())) {
-            themeName->setAnchorPoint(CCPoint(1.f, 0.5f));
-            themeName->setPosition(CCPoint(CONTENT_RIGHT, THEME_LABEL_Y));
-            m_deck->addChild(themeName, 3);
-            m_themeValueLabel = themeName;
-        }
-
-        if (auto* glowLabel = makeLabel(tr("gradient"), true, SETTINGS_CAPTION_SCALE, faintTextColor())) {
-            fitLabelToWidth(glowLabel, GRADIENT_CAPTION_WIDTH);
-            glowLabel->setAnchorPoint(CCPoint(0.f, 0.5f));
-            glowLabel->setPosition(CCPoint(CONTENT_X, GRADIENT_SWATCH_Y));
-            m_deck->addChild(glowLabel, 3);
-            m_themeGlowLabel = glowLabel;
-        }
-        if (auto* seasonalLabel = makeLabel(tr("seasonal"), true, SETTINGS_CAPTION_SCALE, faintTextColor())) {
-            fitLabelToWidth(seasonalLabel, GRADIENT_CAPTION_WIDTH - 12.f);
-            seasonalLabel->setAnchorPoint(CCPoint(0.f, 0.5f));
-            seasonalLabel->setPosition(CCPoint(CONTENT_X, SEASONAL_SWATCH_Y));
-            m_deck->addChild(seasonalLabel, 3);
-            m_themeSeasonalLabel = seasonalLabel;
+        {
+            auto const rect = themeRowRect();
+            if (auto* icon = makePanelIcon("palette.png"_spr, SETTINGS_ICON_SIZE, accentColor())) {
+                icon->setPosition(CCPoint(rect.getMinX() + 24.f, rect.getMidY()));
+                m_deck->addChild(icon, 3);
+                m_themeIcon = icon;
+            }
+            if (auto* name = makeLabel(tr("theme"), false, SETTINGS_NAME_SCALE, softTextColor())) {
+                fitLabelToWidth(name, 150.f);
+                name->setAnchorPoint(CCPoint(0.f, 0.5f));
+                name->setPosition(CCPoint(rect.getMinX() + 48.f, rect.getMidY()));
+                m_deck->addChild(name, 3);
+                m_themeNameLabel = name;
+            }
+            m_themePreview = makeDrawNode();
+            m_deck->addChild(m_themePreview, 3);
+            CCRect const preview(rect.getMaxX() - 74.f, rect.getMidY() - 5.f, 32.f, 10.f);
+            drawGradientRoundedFill(m_themePreview, preview, 5.f, accentColor(), gradientThemeActive() ? secondaryColor() : accentColor(), 255);
+            if (auto* value = makeLabel("", false, SETTINGS_VALUE_SCALE, accentColor())) {
+                value->setAnchorPoint(CCPoint(1.f, 0.5f));
+                value->setPosition(CCPoint(preview.getMinX() - 12.f, rect.getMidY()));
+                m_deck->addChild(value, 3);
+                m_themeValueLabel = value;
+            }
+            if (auto* icon = makePanelIcon("chevron-down.png"_spr, SETTINGS_ICON_SIZE, accentColor())) {
+                icon->setPosition(CCPoint(rect.getMaxX() - 20.f, rect.getMidY()));
+                m_deck->addChild(icon, 3);
+                m_themeChevronIcon = icon;
+            }
         }
         if (isMobileHost()) {
             if (auto* shadowValue = makeLabel("", false, SETTINGS_VALUE_SCALE, accentColor())) {
@@ -8145,53 +8358,13 @@ finally {
             }
         }
 
-        if (auto* name = makeLabel(tr("appear in geode modlist"), false, 0.54f, softTextColor())) {
-            auto rect = modListRect();
-            fitLabelToWidth(name, modListSwitchRect().getMinX() - rect.getMinX() - 16.f);
-            name->setAnchorPoint(CCPoint(0.f, 0.5f));
-            name->setPosition(CCPoint(rect.getMinX() + 10.f, rect.getMidY()));
-            m_deck->addChild(name, 3);
-            m_modListLabel = name;
-        }
-        m_modListSwitch = makeDrawNode();
-        m_deck->addChild(m_modListSwitch, 3);
-        drawModListSwitch();
-
-        m_themeSwatches = makeDrawNode();
-        m_deck->addChild(m_themeSwatches, 1);
-        for (int index = 0; index < THEME_COUNT; ++index) {
-            CCPoint const center = swatchCenter(index);
-            UITheme const& theme = THEMES[index];
-            bool const selected = themeMatchesColors(theme);
-            if (theme.gradient) {
-                ccColor3B const from = hexColor(theme.primary);
-                ccColor3B const to = hexColor(theme.secondary);
-                Mesh swatch;
-                CCRect const disc(center.x - GRADIENT_SWATCH_RADIUS, center.y - GRADIENT_SWATCH_RADIUS, GRADIENT_SWATCH_RADIUS * 2.f, GRADIENT_SWATCH_RADIUS * 2.f);
-                addFill(swatch, disc, GRADIENT_SWATCH_RADIUS, [&](CCPoint const& point) {
-                    // runs from the lower right to the upper left
-                    float const t = 0.5f + ((point.y - center.y) - (point.x - center.x)) / (GRADIENT_SWATCH_RADIUS * 2.f * 1.41421356f);
-                    return color4(mixColor(from, to, std::clamp(t, 0.f, 1.f)), 255);
-                });
-                drawSoftGlow(m_themeSwatches, disc, GRADIENT_SWATCH_RADIUS, 5.f, mixColor(from, to, 0.5f), mixColor(from, to, 0.5f), 0.3f, 1.f);
-                addMesh(m_themeSwatches, swatch);
-                if (selected) {
-                    drawDisc(m_themeSwatches, center, GRADIENT_SWATCH_RADIUS + 3.8f, none, 1.6f, color4(mixColor(from, to, 0.5f), 250));
-                }
-            }
-            else {
-                ccColor3B const swatch = theme.swatch ? hexColor(theme.swatch) : hexColor(theme.primary);
-                drawDisc(m_themeSwatches, center, SWATCH_RADIUS, color4(swatch, 255), 1.2f, panelTint(92));
-                if (selected) {
-                    drawDisc(m_themeSwatches, center, SWATCH_RADIUS + 4.f, none, 1.6f, color4(accentColor(), 245));
-                }
-            }
-        }
+        buildRowSwitch(m_modListSwitch, "appear in geode modlist", modListRect(), !isHiddenFromModList());
+        buildRowSwitch(m_autoUpdateSwitch, "auto update", autoUpdateRect(), isAutoUpdateOn());
 
         char const* settingsNames[SETTINGS_CELL_COUNT] = { "panel", "font", "style", "lang" };
         char const* settingsIcons[SETTINGS_CELL_COUNT] = {
             "scaling.png"_spr, "type.png"_spr,
-            "palette.png"_spr, "languages.png"_spr
+            "layers.png"_spr, "languages.png"_spr
         };
         for (int cell = 0; cell < SETTINGS_CELL_COUNT; ++cell) {
             auto rect = settingsCellRect(cell);
@@ -8200,7 +8373,7 @@ finally {
                 name->setAnchorPoint(CCPoint(0.f, 0.5f));
                 // leading lucide icon, positioned separately from the name so both stay put
                 name->setPosition(CCPoint(rect.getMinX() + 48.f, rect.getMidY()));
-                if (auto* icon = makePanelIcon(settingsIcons[cell], 22.f, softTextColor())) {
+                if (auto* icon = makePanelIcon(settingsIcons[cell], SETTINGS_ICON_SIZE, softTextColor())) {
                     icon->setPosition(CCPoint(rect.getMinX() + 24.f, rect.getMidY()));
                     m_deck->addChild(icon, 3);
                     m_settingsIcons[cell] = icon;
@@ -8228,7 +8401,7 @@ finally {
         }
         if (isMobileHost()) {
             auto rect = shadowToggleRect();
-            if (auto* icon = makePanelIcon("x.png"_spr, 22.f, softTextColor())) {
+            if (auto* icon = makePanelIcon("x.png"_spr, SETTINGS_ICON_SIZE, softTextColor())) {
                 icon->setPosition(CCPoint(rect.getMinX() + 24.f, rect.getMidY()));
                 m_deck->addChild(icon, 3);
                 m_shadowToggleIcon = icon;
@@ -8250,7 +8423,7 @@ finally {
                     m_deck->addChild(glyph, 3);
                     m_settingsStepLabels[slot] = glyph;
                 }
-                if (auto* icon = makePanelIcon(which == 1 ? "plus.png"_spr : "minus.png"_spr, 18.f, softTextColor())) {
+                if (auto* icon = makePanelIcon(which == 1 ? "plus.png"_spr : "minus.png"_spr, 13.f, softTextColor())) {
                     icon->setPosition(CCPoint(rect.getMidX(), rect.getMidY()));
                     m_deck->addChild(icon, 3);
                     m_settingsStepIcons[slot] = icon;
@@ -8259,7 +8432,7 @@ finally {
         }
         for (int cell = SETTINGS_STEP_CELL_COUNT; cell < SETTINGS_CELL_COUNT; ++cell) {
             auto rect = settingsCellRect(cell);
-            if (auto* icon = makePanelIcon("chevron-down.png"_spr, 20.f, softTextColor())) {
+            if (auto* icon = makePanelIcon("chevron-down.png"_spr, SETTINGS_ICON_SIZE, softTextColor())) {
                 icon->setPosition(CCPoint(rect.getMaxX() - 20.f, rect.getMidY()));
                 icon->setOpacity(220);
                 m_deck->addChild(icon, 3);
@@ -8275,8 +8448,7 @@ finally {
         m_configStatusLabel = makeLabel("", false, SETTINGS_NAME_SCALE, faintTextColor());
         if (m_configStatusLabel) {
             m_configStatusLabel->setAnchorPoint(CCPoint(1.f, 0.5f));
-            // the free end of the short seasonal row: the buttons take up their own row
-            m_configStatusLabel->setPosition(CCPoint(CONTENT_RIGHT, SEASONAL_SWATCH_Y));
+            m_configStatusLabel->setPosition(CCPoint(CONTENT_RIGHT, SETTINGS_STATUS_Y));
             m_deck->addChild(m_configStatusLabel, 3);
         }
 
@@ -8522,6 +8694,8 @@ finally {
         bool const wasLogOpen = m_logLayer != nullptr;
         float const savedLogViewScroll = m_logViewScroll;
         m_logLayer = nullptr;
+        bool const wasThemeOpen = m_themeLayer != nullptr;
+        m_themeLayer = nullptr;
         m_deck->removeAllChildrenWithCleanup(true);
         buildDeck();
         layout();
@@ -8530,6 +8704,9 @@ finally {
             buildLogLayer();
             m_logViewScroll = savedLogViewScroll;
             refresh();
+        }
+        if (wasThemeOpen) {
+            buildThemeLayer(false);
         }
         if (m_isOpen) {
             m_deck->setVisible(true);
@@ -8830,6 +9007,115 @@ finally {
         m_logViewBar = nullptr;
     }
 
+    void AfterflowOverlay::buildThemeLayer(bool isOpening) {
+        if (!m_deck || m_themeLayer) {
+            return;
+        }
+        auto const card = themeSheetRect(m_themeGroup);
+        float const width = card.size.width;
+        float const height = card.size.height;
+        auto const local = [&card](CCRect const& rect) {
+            return CCRect(rect.getMinX() - card.getMinX(), rect.getMinY() - card.getMinY(), rect.size.width, rect.size.height);
+        };
+
+        m_themeLayer = CCNode::create();
+        m_themeLayer->setContentSize(CCSize(DECK_WIDTH, DECK_HEIGHT));
+        m_deck->addChild(m_themeLayer, 40);
+        if (auto* shade = makeDrawNode()) {
+            drawCurvedRectFlat(shade, CCRect(0.f, 0.f, DECK_WIDTH, DECK_HEIGHT), DECK_RADIUS, color4(4, 5, 8, 170), color4(0, 0, 0, 0), 0.f);
+            m_themeLayer->addChild(shade, 0);
+        }
+
+        // scaled around its middle. a theme change rebuilds the panel, and then it is simply there
+        auto* sheet = CCNode::create();
+        sheet->setContentSize(card.size);
+        sheet->setAnchorPoint(CCPoint(0.5f, 0.5f));
+        sheet->setPosition(CCPoint(card.getMidX(), card.getMidY()));
+        m_themeLayer->addChild(sheet, 1);
+        if (isOpening) {
+            sheet->setScale(0.94f);
+            sheet->runAction(CCEaseBackOut::create(CCScaleTo::create(0.24f, 1.f)));
+        }
+
+        drawCard(sheet, width, height);
+        if (auto* line = makeDrawNode()) {
+            line->drawSegment(CCPoint(THEME_SHEET_PADDING, height - THEME_SHEET_HEADER), CCPoint(width - THEME_SHEET_PADDING, height - THEME_SHEET_HEADER), 0.5f, panelTint(26));
+            sheet->addChild(line, 2);
+        }
+        if (auto* icon = makePanelIcon("palette.png"_spr, 24.f, accentColor())) {
+            icon->setPosition(CCPoint(THEME_SHEET_PADDING + 12.f, height - THEME_SHEET_HEADER * 0.5f));
+            sheet->addChild(icon, 3);
+        }
+        if (auto* title = makeLabel(tr("theme"), true, CARD_TITLE_SCALE, onSurfaceStrong())) {
+            title->setAnchorPoint(CCPoint(0.f, 0.5f));
+            title->setPosition(CCPoint(THEME_SHEET_PADDING + 34.f, height - THEME_SHEET_HEADER * 0.5f));
+            sheet->addChild(title, 3);
+        }
+        makeDeckButton(sheet, local(themeSheetCloseRect()), "", false, true, 0.62f, false, "x.png"_spr, 16.f);
+
+        char const* groupNames[THEME_GROUP_COUNT] = { "classic", "gradient", "seasonal" };
+        for (int group = 0; group < THEME_GROUP_COUNT; ++group) {
+            makeDeckButton(sheet, local(themeTabRect(group)), tr(groupNames[group]), group == m_themeGroup, false, 0.58f);
+        }
+
+        // every tile is a small panel in the colours of its theme
+        auto* tiles = makeDrawNode();
+        sheet->addChild(tiles, 3);
+        for (int slot = 0; slot < themeGroupSize(m_themeGroup); ++slot) {
+            UITheme const& theme = THEMES[themeGroupStart(m_themeGroup) + slot];
+            CCRect const tile = local(themeTileRect(slot));
+            ccColor3B const from = hexColor(theme.primary);
+            ccColor3B const to = theme.gradient ? hexColor(theme.secondary) : from;
+            bool const isSelected = themeMatchesColors(theme);
+            if (isSelected) {
+                drawSoftGlow(tiles, tile, 10.f, 9.f, from, to, 0.5f, 2.f);
+            }
+            drawCurvedRectFlat(
+                tiles, tile, 10.f, color4(hexColor(theme.surface), 255),
+                isSelected ? color4(from, 255) : panelTint(44), isSelected ? 2.f : 1.f
+            );
+            CCRect const bar(tile.getMinX() + 12.f, tile.getMaxY() - 34.f, tile.size.width - 24.f, 20.f);
+            drawGradientRoundedFill(tiles, bar, 7.f, from, to, 255);
+            // two lines of text in the theme's own colours
+            drawCurvedRectFlat(tiles, CCRect(bar.getMinX(), bar.getMinY() - 9.f, bar.size.width * 0.62f, 3.f), 1.5f, color4(hexColor(theme.text), 90), color4(0, 0, 0, 0), 0.f);
+            if (auto* name = makeLabel(tr(theme.name), false, 0.52f, hexColor(theme.text))) {
+                fitLabelToWidth(name, tile.size.width - 24.f);
+                name->setAnchorPoint(CCPoint(0.f, 0.5f));
+                name->setPosition(CCPoint(tile.getMinX() + 12.f, tile.getMinY() + 19.f));
+                sheet->addChild(name, 4);
+            }
+        }
+    }
+
+    void AfterflowOverlay::closeThemeLayer() {
+        if (m_themeLayer) {
+            m_themeLayer->removeFromParentAndCleanup(true);
+            m_themeLayer = nullptr;
+        }
+    }
+
+    void AfterflowOverlay::tapThemeLayer(CCPoint const& point) {
+        if (themeSheetCloseRect().containsPoint(point) || !themeSheetRect(m_themeGroup).containsPoint(point)) {
+            closeThemeLayer();
+            return;
+        }
+        for (int group = 0; group < THEME_GROUP_COUNT; ++group) {
+            if (group != m_themeGroup && themeTabRect(group).containsPoint(point)) {
+                m_themeGroup = group;
+                closeThemeLayer();
+                buildThemeLayer(false);
+                return;
+            }
+        }
+        for (int slot = 0; slot < themeGroupSize(m_themeGroup); ++slot) {
+            if (themeTileRect(slot).containsPoint(point)) {
+                // the picker stays open, so a few themes can be tried in a row
+                applyTheme(themeGroupStart(m_themeGroup) + slot);
+                return;
+            }
+        }
+    }
+
     void AfterflowOverlay::drawLogPaneDecor() {
         if (!m_logHighlight) {
             return;
@@ -8981,12 +9267,12 @@ finally {
 
         if (m_settingsHeaderLabel) { m_settingsHeaderLabel->setVisible(false); }
         if (m_settingsBar) { m_settingsBar->setVisible(showSettings); }
-        if (m_themeSwatches) { m_themeSwatches->setVisible(showSettings); }
         if (m_settingsHintLabel) { m_settingsHintLabel->setVisible(showSettings); }
-        if (m_themeCaptionLabel) { m_themeCaptionLabel->setVisible(showSettings); }
+        if (m_themeNameLabel) { m_themeNameLabel->setVisible(showSettings); }
         if (m_themeValueLabel) { m_themeValueLabel->setVisible(showSettings); }
-        if (m_themeGlowLabel) { m_themeGlowLabel->setVisible(showSettings); }
-        if (m_themeSeasonalLabel) { m_themeSeasonalLabel->setVisible(showSettings); }
+        if (m_themeIcon) { m_themeIcon->setVisible(showSettings); }
+        if (m_themeChevronIcon) { m_themeChevronIcon->setVisible(showSettings); }
+        if (m_themePreview) { m_themePreview->setVisible(showSettings); }
         if (m_modeIconContainer) { m_modeIconContainer->setVisible(showSettings); }
         if (m_importButton) { m_importButton->setVisible(showSettings); }
         if (m_exportButton) { m_exportButton->setVisible(showSettings); }
@@ -9005,11 +9291,10 @@ finally {
         for (int i = 0; i < 2; ++i) {
             if (m_settingsChevronIcons[i]) { m_settingsChevronIcons[i]->setVisible(showSettings); }
         }
-        for (int i = 0; i < THEME_COUNT; ++i) {
-            if (m_settingsThemeLabels[i]) { m_settingsThemeLabels[i]->setVisible(showSettings); }
+        for (auto* row : { &m_modListSwitch, &m_autoUpdateSwitch }) {
+            if (row->label) { row->label->setVisible(showSettings); }
+            if (row->node) { row->node->setVisible(showSettings); }
         }
-        if (m_modListLabel) { m_modListLabel->setVisible(showSettings); }
-        if (m_modListSwitch) { m_modListSwitch->setVisible(showSettings); }
         if (m_shadowToggleLabel) { m_shadowToggleLabel->setVisible(showSettings && isMobileHost()); }
         if (m_shadowToggleValueLabel) { m_shadowToggleValueLabel->setVisible(showSettings && isMobileHost()); }
         if (m_shadowToggleIcon) { m_shadowToggleIcon->setVisible(showSettings && isMobileHost()); }
@@ -9940,6 +10225,7 @@ finally {
         m_tabDragActive = false;
         m_tabIndVel = 0.f;
         closeLogLayer();
+        closeThemeLayer();
         endTickEdit();
         g_stageKeyCapture = false;
         if (!isMobileHost() || desktopControlsActive()) {
@@ -10161,7 +10447,7 @@ finally {
             }
             return false;
         }
-        if (!overDeck || m_activeTab != 0) {
+        if (!overDeck || m_activeTab != 0 || m_themeLayer) {
             return false;
         }
         m_logScroll += steps * 2.f;
@@ -10189,6 +10475,11 @@ finally {
             CCPoint deckPoint = m_deck->convertToNodeSpace(touch->getLocation());
             if (m_tutorialStep >= 0) {
                 m_pressedTarget = tutorialHit(deckPoint);
+                m_pressedStageSlot = -1;
+                return true;
+            }
+            if (m_themeLayer) {
+                m_pressedTarget = HitTarget::None;
                 m_pressedStageSlot = -1;
                 return true;
             }
@@ -10353,7 +10644,7 @@ finally {
             return;
         }
 
-        if (m_tutorialStep >= 0 || m_logLayer) {
+        if (m_tutorialStep >= 0 || m_logLayer || m_themeLayer) {
             return;
         }
 
@@ -10556,6 +10847,11 @@ finally {
         if (!m_isOpen) {
             restorePressed();
             m_pressedTarget = HitTarget::None;
+            return;
+        }
+
+        if (m_themeLayer) {
+            tapThemeLayer(m_deck->convertToNodeSpace(touch->getLocation()));
             return;
         }
 
@@ -11276,14 +11572,9 @@ finally {
         dt = std::min(dt, 0.05f);
         stepSnow(dt);
 
-        if (m_modListSwitch && m_activeTab == 2) {
-            float const target = isHiddenFromModList() ? 0.f : 1.f;
-            Spring knob{ m_modListSwitchMix, m_modListSwitchVel };
-            if (knob.step(target, 380.f, 28.f, dt, 0.06f, 0.004f)) {
-                m_modListSwitchMix = knob.value;
-                m_modListSwitchVel = knob.velocity;
-                drawModListSwitch();
-            }
+        if (m_activeTab == 2) {
+            stepRowSwitch(m_modListSwitch, modListRect(), !isHiddenFromModList(), dt);
+            stepRowSwitch(m_autoUpdateSwitch, autoUpdateRect(), isAutoUpdateOn(), dt);
         }
 
         if (getUIGlass()) {
@@ -11562,11 +11853,8 @@ finally {
                 if (stageSlot) { *stageSlot = 4; }
                 return HitTarget::SettingsRow;
             }
-            for (int index = 0; index < THEME_COUNT; ++index) {
-                if (swatchRect(index).containsPoint(point)) {
-                    if (stageSlot) { *stageSlot = index; }
-                    return HitTarget::Theme;
-                }
+            if (themeRowRect().containsPoint(point)) {
+                return HitTarget::ThemeRow;
             }
             for (int cell = 0; cell < SETTINGS_STEP_CELL_COUNT; ++cell) {
                 for (int which = 0; which < 2; ++which) {
@@ -11586,6 +11874,10 @@ finally {
         if (m_activeTab == 2) {
             if (modListRect().containsPoint(point)) {
                 if (stageSlot) { *stageSlot = 5; }
+                return HitTarget::SettingsRow;
+            }
+            if (autoUpdateRect().containsPoint(point)) {
+                if (stageSlot) { *stageSlot = 6; }
                 return HitTarget::SettingsRow;
             }
             if (configButtonRect(0).containsPoint(point)) {
@@ -11718,10 +12010,10 @@ finally {
             return;
         }
 
-        if (target == HitTarget::Theme) {
-            if (m_pressedStageSlot >= 0 && m_pressedStageSlot < THEME_COUNT) {
-                applyTheme(m_pressedStageSlot);
-            }
+        if (target == HitTarget::ThemeRow) {
+            int const active = activeThemeIndex();
+            m_themeGroup = active >= 0 ? themeGroupOf(active) : 0;
+            buildThemeLayer(true);
             return;
         }
 
@@ -11850,6 +12142,9 @@ finally {
             else if (cell == 5) {
                 toggleModListEntry();
             }
+            else if (cell == 6) {
+                toggleAutoUpdate();
+            }
             return;
         }
 
@@ -11947,22 +12242,46 @@ finally {
         }
     }
 
-    // on while afterflow is in geode's mod list
-    void AfterflowOverlay::drawModListSwitch() {
-        if (!m_modListSwitch) {
+    void AfterflowOverlay::buildRowSwitch(RowSwitch& row, char const* text, CCRect const& rect, bool isOn) {
+        if (auto* name = makeLabel(tr(text), false, 0.54f, softTextColor())) {
+            fitLabelToWidth(name, rowSwitchRect(rect).getMinX() - rect.getMinX() - 16.f);
+            name->setAnchorPoint(CCPoint(0.f, 0.5f));
+            name->setPosition(CCPoint(rect.getMinX() + 10.f, rect.getMidY()));
+            m_deck->addChild(name, 3);
+            row.label = name;
+        }
+        row.node = makeDrawNode();
+        m_deck->addChild(row.node, 3);
+        if (row.mix < 0.f) {
+            row.mix = isOn ? 1.f : 0.f;
+        }
+        drawRowSwitch(row, rect);
+    }
+
+    void AfterflowOverlay::stepRowSwitch(RowSwitch& row, CCRect const& rect, bool isOn, float dt) {
+        if (!row.node) {
             return;
         }
-        if (m_modListSwitchMix < 0.f) {
-            m_modListSwitchMix = isHiddenFromModList() ? 0.f : 1.f;
+        Spring knob{ row.mix, row.vel };
+        if (knob.step(isOn ? 1.f : 0.f, 380.f, 28.f, dt, 0.06f, 0.004f)) {
+            row.mix = knob.value;
+            row.vel = knob.velocity;
+            drawRowSwitch(row, rect);
         }
-        m_modListSwitch->clear();
-        float const mix = m_modListSwitchMix;
-        auto const track = modListSwitchRect();
+    }
+
+    void AfterflowOverlay::drawRowSwitch(RowSwitch& row, CCRect const& rect) {
+        if (!row.node) {
+            return;
+        }
+        row.node->clear();
+        float const mix = row.mix;
+        auto const track = rowSwitchRect(rect);
         float const radius = track.size.height * 0.5f;
         ccColor4F const none = { 0.f, 0.f, 0.f, 0.f };
-        drawCurvedRectFlat(m_modListSwitch, track, radius, panelTint(26), panelTint(90), 1.f);
+        drawCurvedRectFlat(row.node, track, radius, panelTint(26), panelTint(90), 1.f);
         drawGradientRoundedFill(
-            m_modListSwitch,
+            row.node,
             track,
             radius,
             accentColor(),
@@ -11971,9 +12290,9 @@ finally {
         );
         float const travel = track.size.width - track.size.height;
         CCPoint const knob(track.getMinX() + radius + travel * mix, track.getMidY());
-        float const stretch = 1.f + std::min(std::abs(m_modListSwitchVel) * 0.015f, 0.15f);
+        float const stretch = 1.f + std::min(std::abs(row.vel) * 0.015f, 0.15f);
         drawCurvedRectFlat(
-            m_modListSwitch,
+            row.node,
             CCRect(knob.x - 5.f * stretch, knob.y - 5.f / stretch, 10.f * stretch, 10.f / stretch),
             5.f,
             color4(mixColor(softTextColor(), onAccentColor(), mix), 255),
@@ -11993,6 +12312,14 @@ finally {
         refresh();
     }
 
+    void AfterflowOverlay::toggleAutoUpdate() {
+        Mod::get()->setSavedValue(AUTO_UPDATE, !isAutoUpdateOn());
+        // switching it on again gives a version that did not work out another try
+        Mod::get()->setSavedValue<std::string>(AUTO_UPDATE_TRIED, "");
+        (void)Mod::get()->saveData();
+        refresh();
+    }
+
     void AfterflowOverlay::setConfigStatus(std::string const& text, bool ok, float seconds) {
         if (!m_configStatusLabel) {
             return;
@@ -12000,7 +12327,7 @@ finally {
         m_configStatusLabel->stopAllActions();
         m_configStatusLabel->setString(uiText(text).c_str());
         m_configStatusLabel->setScale(SETTINGS_NAME_SCALE * getUIFontScale());
-        fitLabelToWidth(m_configStatusLabel, 250.f);
+        fitLabelToWidth(m_configStatusLabel, CONTENT_WIDTH);
         m_configStatusLabel->setColor(ok ? accentColor() : warningColor());
         m_configStatusLabel->setOpacity(255);
         m_configStatusLabel->runAction(CCSequence::create(
@@ -15659,6 +15986,9 @@ class $modify(BufMenuLayer, MenuLayer) {
                     showKeybindIntro();
                 }
             }),
+            // an update found during a level waits for the menu, which may still be fading in above
+            CCDelayTime::create(1.f),
+            CallFuncExt::create([] { showUpdatePopup(); }),
             nullptr
         ));
         scheduleAfterflowOverlay(this);

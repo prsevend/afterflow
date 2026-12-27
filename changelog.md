@@ -1,3 +1,14 @@
+# v2.30.17
+## Added
+- Auto update. When there is a new version, Afterflow downloads and installs it from the main menu and restarts the game without asking. It never starts during a level. It is on by default, and you can switch it off on the settings page to be asked first.
+- A theme popup with tabs for the classic, gradient and seasonal themes. Open it from the theme row on the settings page.
+
+## Changed
+- The settings page is easier to read: the theme colors moved into the popup and the rows are smaller.
+- Afterflow's popups look like the rest of the panel.
+- Updates can also come from afterflow.org when GitHub does not answer.
+- An update is checked before it is installed: it has to be Afterflow, in a newer version.
+
 # v2.30.16
 ## Changed
 - The countdown after an update no longer pulses.
