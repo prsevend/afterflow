@@ -1294,6 +1294,14 @@ namespace {
             { "vietnamese", "vietnamita", "tiếng Việt", "вьетнамский" },
             { "russian", "ruso", "tiếng Nga", "русский" },
             // theme names
+            { "ruby", "rubí", "hồng ngọc", "рубин" },
+            { "teal", "turquesa", "ngọc lam", "бирюза" },
+            { "indigo", "índigo", "chàm", "индиго" },
+            { "sakura", "sakura", "anh đào", "сакура" },
+            { "latte", "latte", "latte", "латте" },
+            { "cotton", "algodón", "bông", "хлопок" },
+            { "matcha", "matcha", "matcha", "матча" },
+            { "rose gold", "oro rosa", "vàng hồng", "розовое золото" },
             { "violet", "violeta", "tím", "фиолет" },
             { "ocean", "océano", "biển", "океан" },
             { "mint", "menta", "bạc hà", "мята" },
@@ -2618,11 +2626,12 @@ finally {
 
     // cards are laid out in the same units as the control deck and scaled down to the screen. they
     // are always drawn flat: the glass shaders sample a backdrop only the open panel captures
-    constexpr float CARD_SCALE = 0.62f;
+    constexpr float CARD_SCALE = 0.78f;
 
-    constexpr float CARD_HEADER = 66.f;
-    constexpr float CARD_PADDING = 28.f;
-    constexpr float CARD_TITLE_SCALE = 0.56f;
+    constexpr float CARD_HEADER = 56.f;
+    constexpr float CARD_PADDING = 22.f;
+    constexpr float CARD_TITLE_SCALE = 0.9f;
+    constexpr float CARD_BUTTON_SCALE = 0.95f;
 
     // the panel in small: the same shell with its glow, the logo and a title. defined with the rest
     // of the panel's drawing below
@@ -2654,12 +2663,12 @@ finally {
         }
 
     protected:
-        static constexpr float WIDTH = 540.f;
+        static constexpr float WIDTH = 420.f;
         static constexpr float PADDING = CARD_PADDING;
-        static constexpr float TEXT_SCALE = 0.62f;
-        static constexpr float LINE_HEIGHT = 26.f;
-        static constexpr float BUTTON_HEIGHT = 38.f;
-        static constexpr float CLOSE_SIZE = 32.f;
+        static constexpr float TEXT_SCALE = 0.95f;
+        static constexpr float LINE_HEIGHT = 20.f;
+        static constexpr float BUTTON_HEIGHT = 32.f;
+        static constexpr float CLOSE_SIZE = 28.f;
 
         Choice m_onChoice;
         bool m_isChosen = false;
@@ -2695,7 +2704,7 @@ finally {
             // an empty line only separates paragraphs, so it takes half the room
             float textHeight = 0.f;
             for (auto const& line : lines) { textHeight += line.empty() ? LINE_HEIGHT * 0.5f : LINE_HEIGHT; }
-            float const height = CARD_HEADER + 18.f + textHeight + 20.f + BUTTON_HEIGHT + 22.f;
+            float const height = CARD_HEADER + 14.f + textHeight + 16.f + BUTTON_HEIGHT + 18.f;
             if (!Popup::init(WIDTH * CARD_SCALE, height * CARD_SCALE)) {
                 return false;
             }
@@ -2709,7 +2718,7 @@ finally {
             m_mainLayer->addChild(root, 1);
             drawCard(root, WIDTH, height);
             addCardHeader(root, WIDTH - CLOSE_SIZE - 8.f, height, title);
-            float y = height - CARD_HEADER - 18.f;
+            float y = height - CARD_HEADER - 14.f;
             for (auto const& line : lines) {
                 float const lineHeight = line.empty() ? LINE_HEIGHT * 0.5f : LINE_HEIGHT;
                 auto* label = line.empty() ? nullptr : makeLabel(line, false, TEXT_SCALE, cardTextColor());
@@ -2724,22 +2733,22 @@ finally {
 
             // from the right: the button that does something, then the one that only closes
             float right = WIDTH - PADDING;
-            float const buttonY = 22.f;
+            float const buttonY = 18.f;
             float const room = WIDTH - PADDING * 2.f;
             if (!actionText.empty()) {
                 right -= addButton(actionText, true, right, buttonY, room * 0.55f, menu_selector(AfterflowAlert::onActionButton)) + 10.f;
             }
             addButton(closeText, actionText.empty(), right, buttonY, room * 0.42f, menu_selector(AfterflowAlert::onCloseButton));
-            addFace(CLOSE_SIZE, CLOSE_SIZE, "", false, "x.png"_spr, WIDTH - PADDING - CLOSE_SIZE * 0.5f + 6.f, height - CARD_HEADER * 0.5f,
+            addFace(CLOSE_SIZE, CLOSE_SIZE, "", false, "x.png"_spr, WIDTH - PADDING - CLOSE_SIZE * 0.5f + 4.f, height - CARD_HEADER * 0.5f,
                 menu_selector(AfterflowAlert::onCloseButton));
             return true;
         }
 
         // as wide as its text, with its right end at x. returns the width
         float addButton(std::string const& text, bool isFilled, float x, float y, float maxWidth, cocos2d::SEL_MenuHandler handler) {
-            float width = 112.f;
+            float width = 92.f;
             if (auto* ruler = makeLabel(text, false, TEXT_SCALE, onSurfaceStrong())) {
-                width = std::clamp(ruler->getContentSize().width * ruler->getScale() + 40.f, width, maxWidth);
+                width = std::clamp(ruler->getContentSize().width * ruler->getScale() + 36.f, width, maxWidth);
             }
             addFace(width, BUTTON_HEIGHT, text, isFilled, "", x - width * 0.5f, y + BUTTON_HEIGHT * 0.5f, handler);
             return width;
@@ -2928,12 +2937,12 @@ finally {
     }
 
     constexpr char const* VERSION_URL =
-        "https://raw.githubusercontent.com/afterflow-gd/afterflow/refs/heads/main/version.txt";
+        "https://raw.githubusercontent.com/prsevend/afterflow/refs/heads/main/version.txt";
     constexpr char const* RELEASE_URL_PREFIX =
-        "https://github.com/afterflow-gd/afterflow/releases/tag/";
+        "https://github.com/prsevend/afterflow/releases/tag/";
     // the release ships one package, for gd 2.2091 on geode 6
     constexpr char const* UPDATE_ASSET_URL =
-        "https://github.com/afterflow-gd/afterflow/releases/latest/download/afterflow.prsevend.geode";
+        "https://github.com/prsevend/afterflow/releases/latest/download/afterflow.prsevend.geode";
     // the same two files on our own site, for when github does not answer
     constexpr char const* SITE_URL = "https://afterflow.org";
     constexpr char const* SITE_VERSION_URL = "https://afterflow.org/download/version.txt";
@@ -2979,11 +2988,11 @@ finally {
         return parsedInstalledVersion.unwrap() < parsedLatestVersion.unwrap();
     }
 
-    constexpr float UPDATE_PANEL_WIDTH = 540.f;
-    constexpr float UPDATE_PANEL_HEIGHT = 256.f;
+    constexpr float UPDATE_PANEL_WIDTH = 420.f;
+    constexpr float UPDATE_PANEL_HEIGHT = 178.f;
     constexpr float UPDATE_BAR_WIDTH = UPDATE_PANEL_WIDTH - CARD_PADDING * 2.f;
-    constexpr float UPDATE_BAR_HEIGHT = 10.f;
-    constexpr float UPDATE_BAR_Y = 70.f;
+    constexpr float UPDATE_BAR_HEIGHT = 8.f;
+    constexpr float UPDATE_BAR_Y = 52.f;
     constexpr double UPDATE_RESTART_SECONDS = 3.0;
 
     class UpdateOverlayLayer : public cocos2d::CCLayerColor {
@@ -3061,9 +3070,9 @@ finally {
     }
 
     void setUpdateTitle(std::string const& text) { setUpdateLabel(updateOverlay.titleLabel, CARD_TITLE_SCALE, text); }
-    void setUpdateBigText(std::string const& text) { setUpdateLabel(updateOverlay.bigLabel, 0.95f, text); }
-    void setUpdateStatus(std::string const& text) { setUpdateLabel(updateOverlay.statusLabel, 0.6f, text); }
-    void setUpdateHint(std::string const& text) { setUpdateLabel(updateOverlay.hintLabel, 0.54f, text); }
+    void setUpdateBigText(std::string const& text) { setUpdateLabel(updateOverlay.bigLabel, 1.5f, text); }
+    void setUpdateStatus(std::string const& text) { setUpdateLabel(updateOverlay.statusLabel, 0.85f, text); }
+    void setUpdateHint(std::string const& text) { setUpdateLabel(updateOverlay.hintLabel, 0.8f, text); }
 
     void setUpdateBar(float fraction) {
         if (!updateOverlay.barFill) {
@@ -3133,9 +3142,9 @@ finally {
         };
         // the number and what it means share a line above the bar
         updateOverlay.titleLabel = addCardHeader(root, UPDATE_PANEL_WIDTH, UPDATE_PANEL_HEIGHT, " ");
-        updateOverlay.bigLabel = addLabel(true, accentColor(), CARD_PADDING, 0.f, 130.f);
-        updateOverlay.statusLabel = addLabel(false, cardTextColor(), UPDATE_PANEL_WIDTH - CARD_PADDING, 1.f, 122.f);
-        updateOverlay.hintLabel = addLabel(false, cardTextColor(), CARD_PADDING, 0.f, 36.f);
+        updateOverlay.bigLabel = addLabel(true, accentColor(), CARD_PADDING, 0.f, 88.f);
+        updateOverlay.statusLabel = addLabel(false, cardTextColor(), UPDATE_PANEL_WIDTH - CARD_PADDING, 1.f, 81.f);
+        updateOverlay.hintLabel = addLabel(false, cardTextColor(), CARD_PADDING, 0.f, 28.f);
 
         CCPoint const barOrigin((UPDATE_PANEL_WIDTH - UPDATE_BAR_WIDTH) * 0.5f, UPDATE_BAR_Y);
         if (auto* track = makeDrawNode()) {
@@ -4259,7 +4268,7 @@ finally {
     constexpr int SEASONAL_THEME_COUNT = 5;
     constexpr int THEME_COUNT = CLASSIC_THEME_COUNT + GRADIENT_THEME_COUNT + SEASONAL_THEME_COUNT;
     // no longer offered, but still known, so a panel that uses one keeps its gradient and name
-    constexpr int RETIRED_THEME_COUNT = 6;
+    constexpr int RETIRED_THEME_COUNT = 19;
     // the theme, then the four settings. mobile adds the shadow toggle below them and packs its rows
     // a little tighter to keep clear of the buttons
     constexpr float SETTINGS_ROW_TOP = 348.f;
@@ -4274,16 +4283,16 @@ finally {
     constexpr int THEME_GROUP_COUNT = 3;
     constexpr int THEME_COLUMNS = 5;
     constexpr float THEME_SHEET_X = 20.f;
-    constexpr float THEME_SHEET_TOP = 430.f;
+    constexpr float THEME_SHEET_TOP = 414.f;
     constexpr float THEME_SHEET_WIDTH = DECK_WIDTH - THEME_SHEET_X * 2.f;
     constexpr float THEME_SHEET_PADDING = 22.f;
     constexpr float THEME_SHEET_HEADER = 56.f;
-    constexpr float THEME_TAB_HEIGHT = 32.f;
+    constexpr float THEME_TAB_HEIGHT = 28.f;
     constexpr float THEME_TAB_GAP = 8.f;
     constexpr float THEME_TILE_GAP = 10.f;
     constexpr float THEME_TILE_WIDTH =
         (THEME_SHEET_WIDTH - THEME_SHEET_PADDING * 2.f - THEME_TILE_GAP * static_cast<float>(THEME_COLUMNS - 1)) / static_cast<float>(THEME_COLUMNS);
-    constexpr float THEME_TILE_HEIGHT = 82.f;
+    constexpr float THEME_TILE_HEIGHT = 66.f;
 
     constexpr float SETTINGS_ICON_SIZE = 16.f;
     // the settings page is a list of small rows and the page title above it is a display
@@ -4417,48 +4426,60 @@ finally {
     };
 
     UITheme const THEMES[THEME_COUNT + RETIRED_THEME_COUNT] = {
-        { "violet",  0x7C4DFF, 0xB79CFF, 0x16161A, 0xE8E9EE },
-        { "ocean",   0x3BA3FF, 0x8FD0FF, 0x121820, 0xE6EDF5 },
-        { "mint",    0x34D399, 0x8EE8C4, 0x101A17, 0xE4F2EC },
-        { "amber",   0xFFB454, 0xFFD79B, 0x1B1712, 0xF4EDE3 },
-        { "rose",    0xFF6B8A, 0xFFB3C3, 0x1B1418, 0xF5E8EC },
-        { "mono",    0xC9CDD6, 0xF5F6FA, 0x15161A, 0xEDEEF2 },
-        { "ice",     0x67D5FF, 0xBFEAFF, 0x101820, 0xE6F1F7 },
-        { "sunset",  0xFF8A5B, 0xFFC29E, 0x1C1512, 0xF7EAE2 },
-        { "grape",   0xA855F7, 0xD5B4FF, 0x17131F, 0xEFE7F7 },
-        { "lime",    0xA3E635, 0xD9F99D, 0x141A10, 0xEAF3DF },
-        { "crimson", 0xF43F5E, 0xFF9EB0, 0x1B1115, 0xF5E4E8 },
-        { "slate",   0x94A3B8, 0xE2E8F0, 0x151A21, 0xE8EDF3 },
-        // the black and white classics are real contrast pairs: black card with a white
-        // accent, and white card with a black accent, so their swatches match their names
-        { "dark",    0xF4F5F8, 0x9DA6B5, 0x08090C, 0xF4F5F8, 0x0B0C10 },
-        { "white",   0x17181D, 0x6E7685, 0xF7F6F2, 0x17181D, 0xFFFFFF },
-        { "graphene", 0x8B94A3, 0xC9D1DC, 0x111318, 0xE6EAF0 },
+        // classic: around the colour wheel, then the neutral ones
+        { "ruby",      0xE5324B, 0xFF9AA5, 0x1A0F11, 0xF8E6E8 },
+        { "sunset",    0xFF8A5B, 0xFFC29E, 0x1C1512, 0xF7EAE2 },
+        { "amber",     0xFFB454, 0xFFD79B, 0x1B1712, 0xF4EDE3 },
+        { "lime",      0xA3E635, 0xD9F99D, 0x141A10, 0xEAF3DF },
+        { "mint",      0x34D399, 0x8EE8C4, 0x101A17, 0xE4F2EC },
+        { "teal",      0x14B8A6, 0x7FE7DA, 0x0E1918, 0xE0F4F1 },
+        { "ocean",     0x3BA3FF, 0x8FD0FF, 0x121820, 0xE6EDF5 },
+        { "indigo",    0x5468FF, 0xAEB8FF, 0x13141F, 0xE7E9FA },
+        { "violet",    0x7C4DFF, 0xB79CFF, 0x16161A, 0xE8E9EE },
+        { "grape",     0xA855F7, 0xD5B4FF, 0x17131F, 0xEFE7F7 },
+        { "sakura",    0xF9A8D4, 0xFDE2F0, 0x1B1318, 0xF9EAF2 },
+        { "rose",      0xFF6B8A, 0xFFB3C3, 0x1B1418, 0xF5E8EC },
+        { "dark",      0xF4F5F8, 0x9DA6B5, 0x08090C, 0xF4F5F8 },
+        { "white",     0x17181D, 0x6E7685, 0xF7F6F2, 0x17181D },
+        { "latte",     0x8B5E3C, 0xB98256, 0xF3EADF, 0x2B2118 },
         // glowing gradient row: primary -> secondary sweeps across accents, glass tints,
         // borders, wordmark and swatches
-        { "aurora",  0x2AF5A8, 0x7C5CFF, 0x08131A, 0xECFFF8, 0, true },
-        { "nebula",  0xFF4FD8, 0x8B5CF6, 0x120A1F, 0xF8E9FF, 0, true },
-        { "neon",    0xFF5C8A, 0x38BDF8, 0x130C1A, 0xFFF0F6, 0, true },
-        { "solar",   0xFFB21E, 0xFF4D3D, 0x1A1008, 0xFFF4DE, 0, true },
-        { "lagoon",  0x22D3EE, 0x3B82F6, 0x07131F, 0xE6F7FF, 0, true },
-        { "toxic",   0xA3E635, 0x2DD4BF, 0x0C170D, 0xF1FBDD, 0, true },
-        { "candy",   0xF472B6, 0xFBBF24, 0x1A0F17, 0xFFF0F7, 0, true },
-        { "gold",    0xFBBF24, 0xFDE68A, 0x191104, 0xFFF7E0, 0, true },
-        { "dusk",    0x818CF8, 0xFB923C, 0x141126, 0xF2F0FF, 0, true },
-        { "carbon",  0xF4F5F8, 0x8B94A3, 0x101114, 0xF4F5F8, 0, true },
+        { "aurora",    0x2AF5A8, 0x7C5CFF, 0x08131A, 0xECFFF8, 0, true },
+        { "nebula",    0xFF4FD8, 0x8B5CF6, 0x120A1F, 0xF8E9FF, 0, true },
+        { "lagoon",    0x19C9C4, 0xF4FFFD, 0x061A1D, 0xEAFFFD, 0, true },
+        { "cotton",    0x7DB9FF, 0xFFA6DC, 0x11131F, 0xF2F3FF, 0, true },
+        { "matcha",    0x86C95A, 0xF5F1C6, 0x10170D, 0xF3F8E8, 0, true },
+        { "candy",     0xF472B6, 0xFBBF24, 0x1A0F17, 0xFFF0F7, 0, true },
+        { "rose gold", 0xE8968B, 0xF8DCC6, 0x1B1212, 0xFFF1EC, 0, true },
+        { "solar",     0xFF8F1F, 0xFF3D4F, 0x1C0D0B, 0xFFF0E4, 0, true },
+        { "gold",      0xD9922B, 0xFFEDB3, 0x1B100C, 0xFFF6DF, 0, true },
+        { "carbon",    0xF4F5F8, 0x8B94A3, 0x101114, 0xF4F5F8, 0, true },
         // seasonal row: gradients too, and snow falls behind the panel's text
-        { "christmas",  0xEF4444, 0x22C55E, 0x170C0D, 0xFFF1EE, 0, true, true },
-        { "evergreen",  0x2FBF71, 0xFACC15, 0x0A1710, 0xEEFBF1, 0, true, true },
-        { "candy cane", 0xFF4D5E, 0xFFF1F2, 0x1C0D11, 0xFFF3F4, 0, true, true },
-        { "snowfall",   0x93C5FD, 0xF0F9FF, 0x0C1626, 0xF3F9FF, 0, true, true },
-        { "blizzard",   0x60A5FA, 0xA5F3FC, 0x0A1020, 0xEAF4FF, 0, true, true },
-        // retired: each was close to another gradient or seasonal theme
+        { "christmas", 0xE0243F, 0xFFD58A, 0x1A090D, 0xFFF2EA, 0, true, true },
+        { "evergreen", 0x1E9E5A, 0xEAFFF2, 0x07150E, 0xEDFBF2, 0, true, true },
+        { "candy cane",0xFF4D5E, 0xFFF1F2, 0x1C0D11, 0xFFF3F4, 0, true, true },
+        { "snowfall",  0x93C5FD, 0xF0F9FF, 0x0C1626, 0xF3F9FF, 0, true, true },
+        { "blizzard",  0x60A5FA, 0xA5F3FC, 0x0A1020, 0xEAF4FF, 0, true, true },
+        // retired: too close to another theme, or replaced by a new one of the same name
         { "ember",   0xFB923C, 0xF43F5E, 0x1A0B09, 0xFFEEE4, 0, true },
         { "prism",   0x34D399, 0x38BDF8, 0x0A1613, 0xECFFF5, 0, true },
         { "cosmic",  0x818CF8, 0xF472B6, 0x0C0E24, 0xEEF0FF, 0, true },
         { "jade",    0x10B981, 0xA3E635, 0x0B1712, 0xECFFF5, 0, true },
         { "bubblegum", 0xF472B6, 0x7DD3FC, 0x190B18, 0xFFF0F9, 0, true },
         { "arctic",  0xBAE6FD, 0x38BDF8, 0x0A1626, 0xF0F9FF, 0, true },
+        { "ice",       0x67D5FF, 0xBFEAFF, 0x101820, 0xE6F1F7 },
+        { "crimson",   0xF43F5E, 0xFF9EB0, 0x1B1115, 0xF5E4E8 },
+        { "slate",     0x94A3B8, 0xE2E8F0, 0x151A21, 0xE8EDF3 },
+        { "graphene",  0x8B94A3, 0xC9D1DC, 0x111318, 0xE6EAF0 },
+        { "mono",      0xC9CDD6, 0xF5F6FA, 0x15161A, 0xEDEEF2 },
+        { "neon",      0xFF5C8A, 0x38BDF8, 0x130C1A, 0xFFF0F6, 0, true },
+        { "toxic",     0xA3E635, 0x2DD4BF, 0x0C170D, 0xF1FBDD, 0, true },
+        { "dusk",      0x818CF8, 0xFB923C, 0x141126, 0xF2F0FF, 0, true },
+        { "solar",     0xFFB21E, 0xFF4D3D, 0x1A1008, 0xFFF4DE, 0, true },
+        { "lagoon",    0x22D3EE, 0x3B82F6, 0x07131F, 0xE6F7FF, 0, true },
+        { "gold",      0xFBBF24, 0xFDE68A, 0x191104, 0xFFF7E0, 0, true },
+        { "christmas", 0xEF4444, 0x22C55E, 0x170C0D, 0xFFF1EE, 0, true, true },
+        { "evergreen", 0x2FBF71, 0xFACC15, 0x0A1710, 0xEEFBF1, 0, true, true },
     };
 
     ccColor3B accentColor() {
@@ -6251,12 +6272,8 @@ finally {
         return group <= 0 ? CLASSIC_THEME_COUNT : (group == 1 ? GRADIENT_THEME_COUNT : SEASONAL_THEME_COUNT);
     }
 
-    // the retired themes are all gradients
     int themeGroupOf(int index) {
-        if (index < CLASSIC_THEME_COUNT) {
-            return 0;
-        }
-        return index >= themeGroupStart(2) && index < THEME_COUNT ? 2 : 1;
+        return THEMES[index].snow ? 2 : (THEMES[index].gradient ? 1 : 0);
     }
 
     // its top stays where it is and the bottom follows the number of rows, so the tabs never move
@@ -6523,7 +6540,8 @@ finally {
 
     // readable text colour on a solid accent fill: dark on light accents, soft on dark ones
     ccColor3B onAccentColor() {
-        auto accent = accentColor();
+        // gradient themes sweep to their second colour, and the text sits in the middle of that
+        auto const accent = gradientThemeActive() ? mixColor(accentColor(), secondaryColor(), 0.5f) : accentColor();
         int const luminance = accent.r * 299 + accent.g * 587 + accent.b * 114;
         return luminance > 150 * 1000 ? color3(20, 21, 26) : color3(246, 247, 252);
     }
@@ -6555,7 +6573,7 @@ finally {
     }
 
     CCLabelBMFont* addCardHeader(CCNode* parent, float width, float height, std::string const& title) {
-        constexpr float MARK = 34.f;
+        constexpr float MARK = 30.f;
         float const y = height - CARD_HEADER * 0.5f;
         if (auto* mark = makeGlowingLogo(MARK)) {
             mark->setPosition(CCPoint(CARD_PADDING + MARK * 0.5f, y));
@@ -6567,7 +6585,7 @@ finally {
         }
         auto* label = makeLabel(title, true, CARD_TITLE_SCALE, onSurfaceStrong());
         if (label) {
-            float const left = CARD_PADDING + MARK + 14.f;
+            float const left = CARD_PADDING + MARK + 12.f;
             fitLabelToWidth(label, width - left - CARD_PADDING);
             label->setAnchorPoint(CCPoint(0.f, 0.5f));
             label->setPosition(CCPoint(left, y));
@@ -6577,7 +6595,8 @@ finally {
     }
 
     void drawCardButton(CCNode* parent, float width, float height, std::string const& text, bool isFilled, std::string const& iconPath) {
-        ccColor3B const tint = isFilled ? onAccentColor() : softTextColor();
+        // the card is solid in every style, so its text follows the surface and not the glass
+        ccColor3B const tint = isFilled ? onAccentColor() : cardTextColor();
         if (auto* background = makeDrawNode()) {
             CCRect const rect(0.f, 0.f, width, height);
             float const radius = std::min(height * 0.32f, 10.f);
@@ -6589,7 +6608,7 @@ finally {
             }
             parent->addChild(background, 0);
         }
-        if (auto* label = text.empty() ? nullptr : makeLabel(text, false, 0.62f, tint)) {
+        if (auto* label = text.empty() ? nullptr : makeLabel(text, false, CARD_BUTTON_SCALE, tint)) {
             fitLabelToWidth(label, width - 24.f);
             label->setPosition(CCPoint(width * 0.5f, height * 0.5f));
             parent->addChild(label, 1);
@@ -8306,7 +8325,7 @@ finally {
                 drawCurvedRect(m_settingsBar, rect, 10.f, panelTint(11), panelTint(28), 1.f);
             }
         }
-        drawCurvedRect(m_settingsBar, themeRowRect(), 10.f, color4(accentColor(), 22), color4(accentColor(), 96), 1.f);
+        drawCurvedRect(m_settingsBar, themeRowRect(), 10.f, panelTint(11), color4(accentColor(), 120), 1.f);
         drawCurvedRect(m_settingsBar, modListRect(), 8.f, panelTint(10), panelTint(32), 1.f);
         drawCurvedRect(m_settingsBar, autoUpdateRect(), 8.f, panelTint(10), panelTint(32), 1.f);
         if (isMobileHost()) {
@@ -8336,7 +8355,7 @@ finally {
             m_deck->addChild(m_themePreview, 3);
             CCRect const preview(rect.getMaxX() - 74.f, rect.getMidY() - 5.f, 32.f, 10.f);
             drawGradientRoundedFill(m_themePreview, preview, 5.f, accentColor(), gradientThemeActive() ? secondaryColor() : accentColor(), 255);
-            if (auto* value = makeLabel("", false, SETTINGS_VALUE_SCALE, accentColor())) {
+            if (auto* value = makeLabel("", false, SETTINGS_VALUE_SCALE, logTextColor())) {
                 value->setAnchorPoint(CCPoint(1.f, 0.5f));
                 value->setPosition(CCPoint(preview.getMinX() - 12.f, rect.getMidY()));
                 m_deck->addChild(value, 3);
@@ -9046,16 +9065,23 @@ finally {
             icon->setPosition(CCPoint(THEME_SHEET_PADDING + 12.f, height - THEME_SHEET_HEADER * 0.5f));
             sheet->addChild(icon, 3);
         }
-        if (auto* title = makeLabel(tr("theme"), true, CARD_TITLE_SCALE, onSurfaceStrong())) {
+        if (auto* title = makeLabel(tr("theme"), true, 0.84f, onSurfaceStrong())) {
             title->setAnchorPoint(CCPoint(0.f, 0.5f));
             title->setPosition(CCPoint(THEME_SHEET_PADDING + 34.f, height - THEME_SHEET_HEADER * 0.5f));
             sheet->addChild(title, 3);
         }
-        makeDeckButton(sheet, local(themeSheetCloseRect()), "", false, true, 0.62f, false, "x.png"_spr, 16.f);
+        // drawn flat like the sheet: a glass button would show the level through it
+        auto const addButton = [sheet, &local](CCRect const& rect, std::string const& text, bool isFilled, std::string const& iconPath) {
+            auto* button = CCNode::create();
+            button->setPosition(local(rect).origin);
+            drawCardButton(button, rect.size.width, rect.size.height, text, isFilled, iconPath);
+            sheet->addChild(button, 3);
+        };
+        addButton(themeSheetCloseRect(), "", false, "x.png"_spr);
 
         char const* groupNames[THEME_GROUP_COUNT] = { "classic", "gradient", "seasonal" };
         for (int group = 0; group < THEME_GROUP_COUNT; ++group) {
-            makeDeckButton(sheet, local(themeTabRect(group)), tr(groupNames[group]), group == m_themeGroup, false, 0.58f);
+            addButton(themeTabRect(group), tr(groupNames[group]), group == m_themeGroup, "");
         }
 
         // every tile is a small panel in the colours of its theme
@@ -9074,14 +9100,14 @@ finally {
                 tiles, tile, 10.f, color4(hexColor(theme.surface), 255),
                 isSelected ? color4(from, 255) : panelTint(44), isSelected ? 2.f : 1.f
             );
-            CCRect const bar(tile.getMinX() + 12.f, tile.getMaxY() - 34.f, tile.size.width - 24.f, 20.f);
-            drawGradientRoundedFill(tiles, bar, 7.f, from, to, 255);
+            CCRect const bar(tile.getMinX() + 12.f, tile.getMaxY() - 26.f, tile.size.width - 24.f, 14.f);
+            drawGradientRoundedFill(tiles, bar, 6.f, from, to, 255);
             // two lines of text in the theme's own colours
-            drawCurvedRectFlat(tiles, CCRect(bar.getMinX(), bar.getMinY() - 9.f, bar.size.width * 0.62f, 3.f), 1.5f, color4(hexColor(theme.text), 90), color4(0, 0, 0, 0), 0.f);
-            if (auto* name = makeLabel(tr(theme.name), false, 0.52f, hexColor(theme.text))) {
+            drawCurvedRectFlat(tiles, CCRect(bar.getMinX(), bar.getMinY() - 8.f, bar.size.width * 0.62f, 3.f), 1.5f, color4(hexColor(theme.text), 90), color4(0, 0, 0, 0), 0.f);
+            if (auto* name = makeLabel(tr(theme.name), false, 0.9f, hexColor(theme.text))) {
                 fitLabelToWidth(name, tile.size.width - 24.f);
                 name->setAnchorPoint(CCPoint(0.f, 0.5f));
-                name->setPosition(CCPoint(tile.getMinX() + 12.f, tile.getMinY() + 19.f));
+                name->setPosition(CCPoint(tile.getMinX() + 12.f, tile.getMinY() + 17.f));
                 sheet->addChild(name, 4);
             }
         }
@@ -9973,7 +9999,7 @@ finally {
             int const themeIndex = activeThemeIndex();
             char const* themeName = themeIndex >= 0 ? THEMES[themeIndex].name : "";
             m_themeValueLabel->setString(uiText(tr(themeName)).c_str());
-            m_themeValueLabel->setColor(themeName[0] ? accentColor() : faintTextColor());
+            m_themeValueLabel->setColor(logTextColor());
         }
 
         int activeMask = 0;

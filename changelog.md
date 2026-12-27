@@ -4,6 +4,9 @@
 - A theme popup with tabs for the classic, gradient and seasonal themes. Open it from the theme row on the settings page.
 
 ## Changed
+- New themes: ruby, teal, indigo, sakura and latte, and the gradients cotton, matcha and rose gold.
+- New colors for solar, gold, lagoon, christmas and evergreen.
+- Removed ice, crimson, slate, graphene, mono, neon, toxic and dusk. A panel that already uses one keeps it.
 - The settings page is easier to read: the theme colors moved into the popup and the rows are smaller.
 - Afterflow's popups look like the rest of the panel.
 - Updates can also come from afterflow.org when GitHub does not answer.

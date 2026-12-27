@@ -10,13 +10,13 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/afterflow-gd/afterflow/releases/latest"><img src="https://img.shields.io/github/v/release/afterflow-gd/afterflow?label=release&color=a855f7" alt="Latest release"></a>
-  <a href="https://github.com/afterflow-gd/afterflow/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/afterflow-gd/afterflow/build.yml?branch=main&label=build" alt="Build status"></a>
-  <a href="./LICENSE"><img src="https://img.shields.io/github/license/afterflow-gd/afterflow?color=a855f7" alt="MIT license"></a>
+  <a href="https://github.com/prsevend/afterflow/releases/latest"><img src="https://img.shields.io/github/v/release/prsevend/afterflow?label=release&color=a855f7" alt="Latest release"></a>
+  <a href="https://github.com/prsevend/afterflow/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/prsevend/afterflow/build.yml?branch=main&label=build" alt="Build status"></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/github/license/prsevend/afterflow?color=a855f7" alt="MIT license"></a>
 </p>
 
 <p align="center">
-  <b><a href="https://github.com/afterflow-gd/afterflow/releases/latest/download/afterflow.prsevend.geode">Download</a></b> &nbsp;|&nbsp;
+  <b><a href="https://github.com/prsevend/afterflow/releases/latest/download/afterflow.prsevend.geode">Download</a></b> &nbsp;|&nbsp;
   <b><a href="https://afterflow.org">Website</a></b> &nbsp;|&nbsp;
   <b><a href="https://github.com/afterflow-gd/afterflow-ui">Afterflow UI</a></b> &nbsp;|&nbsp;
   <b><a href="./changelog.md">Changelog</a></b>
@@ -31,7 +31,7 @@
 
 | | What it is | Where |
 | --- | --- | --- |
-| **Afterflow** | The mod itself, for Windows, macOS, Android and iOS | [This repository](https://github.com/afterflow-gd/afterflow) |
+| **Afterflow** | The mod itself, for Windows, macOS, Android and iOS | [This repository](https://github.com/prsevend/afterflow) |
 | **Afterflow UI** | The look of the Afterflow panel as a free kit for your own Geode mods | [Repository](https://github.com/afterflow-gd/afterflow-ui), [panel designer](https://afterflow-gd.github.io/afterflow-ui/) |
 | **Website** | A playable level that shows the prediction at work, and a copy of the panel to try out | [afterflow.org](https://afterflow.org), [source](https://github.com/afterflow-gd/afterflow-gd.github.io) |
 
@@ -39,7 +39,7 @@
 
 You need Geometry Dash 2.2091 and [Geode](https://geode-sdk.org/install/) 6 or newer.
 
-1. Download [`afterflow.prsevend.geode`](https://github.com/afterflow-gd/afterflow/releases/latest/download/afterflow.prsevend.geode). The same file works on every system.
+1. Download [`afterflow.prsevend.geode`](https://github.com/prsevend/afterflow/releases/latest/download/afterflow.prsevend.geode). The same file works on every system.
 2. Put it in `geode/mods` inside your Geometry Dash folder.
 3. Restart the game and press **F9**, or tap the **AF** button on a phone. A short tour shows you around.
 
@@ -143,7 +143,7 @@ On native macOS the terminal button opens **Terminal.app** with a Bash log viewe
 
 The terminal captures **F6** and **F9** so key escape sequences aren't echoed. F6 forwards a stage cycle request to the game and F9 closes the terminal window. On Linux the kitty window maps F6 directly to a cycle helper, and on Windows the log viewer handles F6 itself. If you rebind the settings the in-game keys change but the terminal's capture keys stay F6/F9. The same capture works in the native Windows and macOS terminals.
 
-The service files are no longer part of this repository. Get the last version of [`afterflow-terminal-watch.sh`](https://github.com/afterflow-gd/afterflow/blob/1ea283fde439f2cc418cce26eed6a097808c6336/afterflow-terminal-watch.sh) and [`afterflow-terminal.service`](https://github.com/afterflow-gd/afterflow/blob/1ea283fde439f2cc418cce26eed6a097808c6336/afterflow-terminal.service), then run this in the same folder:
+The service files are no longer part of this repository. Get the last version of [`afterflow-terminal-watch.sh`](https://github.com/prsevend/afterflow/blob/1ea283fde439f2cc418cce26eed6a097808c6336/afterflow-terminal-watch.sh) and [`afterflow-terminal.service`](https://github.com/prsevend/afterflow/blob/1ea283fde439f2cc418cce26eed6a097808c6336/afterflow-terminal.service), then run this in the same folder:
 
 ```sh
 install -Dm755 afterflow-terminal-watch.sh ~/.local/bin/afterflow-terminal-watch.sh
@@ -193,7 +193,7 @@ The packaged mod ends up in `build-win/` when cross compiling from Linux (`build
 
 ## Help
 
-Found a bug? [Open an issue](https://github.com/afterflow-gd/afterflow/issues) with the level, your stage, and the lines from the log page.
+Found a bug? [Open an issue](https://github.com/prsevend/afterflow/issues) with the level, your stage, and the lines from the log page.
 
 ## Donate
 
