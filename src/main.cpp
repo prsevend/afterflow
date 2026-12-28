@@ -42,6 +42,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <limits>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -98,6 +99,9 @@ namespace {
 
     constexpr uint64_t HAZARD_OBJECT_TYPES = typeBit(GameObjectType::Hazard) | typeBit(GameObjectType::AnimatedHazard);
 
+    // these only do something to a player who touches them, so far away ones can be skipped
+    constexpr uint64_t NEAR_OBJECT_TYPES = HAZARD_OBJECT_TYPES | typeBit(GameObjectType::Solid) | typeBit(GameObjectType::Slope);
+
     constexpr uint64_t INTERACTABLE_OBJECT_TYPES =
         typeBit(GameObjectType::YellowJumpPad) | typeBit(GameObjectType::PinkJumpPad) | typeBit(GameObjectType::RedJumpPad) |
         typeBit(GameObjectType::GravityPad) | typeBit(GameObjectType::SpiderPad) | typeBit(GameObjectType::YellowJumpRing) |
@@ -125,6 +129,12 @@ namespace {
     constexpr int ROBOT_HOLD_TICKS[] = { 6, 14, 26, 45 };
     constexpr int SPIDER_RETAP_TICKS[] = { 4, 8, 12 };
     constexpr int SPIDER_MIN_RETAP_TICKS = 4;
+    // the most ticks of the idle run a click keeps
+    constexpr int MAX_IDLE_TICKS = 1024;
+    // the idle run is played a few ticks further than asked for, or every delay would need one more
+    constexpr int IDLE_STEP_TICKS = 8;
+    // how far around its hitbox a block or hazard is still looked at
+    constexpr float NEAR_MARGIN = 40.f;
     // a single simulation is only cut off past this, so dense levels on slow devices
     // still get an answer instead of silently playing every click raw
     constexpr double MID_SIM_ABORT_MS = 50.0;
@@ -595,6 +605,101 @@ namespace {
         int closeSampleTick = -1;
     };
 
+    // everything a tick can change about a ghost, apart from its art and the nodes it owns
+#define AFTERFLOW_GHOST_FIELDS(X) \
+    X(m_width) X(m_height) X(m_position) X(m_lastPosition) X(m_positionX) X(m_positionY) \
+    X(m_wasTeleported) X(m_fixGravityBug) X(m_reverseSync) X(m_yVelocityBeforeSlope) \
+    X(m_dashX) X(m_dashY) X(m_dashAngle) X(m_dashStartTime) X(m_slopeStartTime) \
+    X(m_lastCollisionBottom) X(m_lastCollisionTop) X(m_lastCollisionLeft) X(m_lastCollisionRight) \
+    X(m_prevCollisionBottom) X(m_prevCollisionTop) X(m_currentSlope2) X(m_preLastGroundObject) \
+    X(m_slopeAngle) X(m_slopeSlidingMaybeRotated) X(m_collidedObject) X(m_lastGroundObject) \
+    X(m_collidingWithLeft) X(m_collidingWithRight) X(m_maybeSavedPlayerFrame) X(m_scaleXRelated2) \
+    X(m_groundYVelocity) X(m_yVelocityRelated) X(m_scaleXRelated3) X(m_collidingBetweenSteps) \
+    X(m_scaleXRelated4) X(m_scaleXRelated5) X(m_isCollidingWithSlope) X(m_isBallRotating) \
+    X(m_noPotentialSlope) X(m_currentPotentialSlope) X(m_currentSlope) X(m_slopeCenterOffset) \
+    X(m_collidingWithSlopeId) X(m_slopeIsDownhill) X(m_slopeAngleRadians) X(m_rotationSpeed) \
+    X(m_rotateSpeed) X(m_isRotating) X(m_ballSpinning) X(m_speedMultiplier) X(m_yStart) X(m_gravity) \
+    X(m_gameModeChangedTime) X(m_hasStartedFalling) X(m_maybeCanRunIntoBlocks) \
+    X(m_landedSinceFlip) X(m_lastJumpTime) X(m_lastFlipTime) X(m_lastSpiderFlipTime) \
+    X(m_accelerationOrSpeed) X(m_snapDistance) X(m_usedRingThisStep) X(m_objectSnappedTo) \
+    X(m_specialGroundHit) X(m_slopeRotation) X(m_currentSlopeYVelocity) X(m_lastSlopeSnapY) \
+    X(m_lastSlopeSnapOffset) X(m_lastSlopeSnapAtFarEdge) X(m_lastSlopeSnapAtNearEdge) \
+    X(m_isAccelerating) X(m_isCurrentSlopeTop) X(m_collidedTopMinY) X(m_collidedBottomMaxY) \
+    X(m_collidedLeftMaxX) X(m_collidedRightMinX) X(m_maybeIsColliding) X(m_jumpBuffered) \
+    X(m_stateRingJump) X(m_wasJumpBuffered) X(m_wasRobotJump) X(m_stateJumpBuffered) X(m_statePreJump) \
+    X(m_touchedRing) X(m_touchedCustomRing) X(m_touchedGravityPortal) X(m_brokeBlockSincePress) \
+    X(m_touchedPad) X(m_yVelocity) X(m_fallSpeed) X(m_isOnSlope) X(m_wasOnSlope) X(m_slopeVelocity) \
+    X(m_slopeResnapped) X(m_isUpsideDown) X(m_isDead) X(m_isOnGround) X(m_isGoingLeft) X(m_isSideways) \
+    X(m_reverseCooldown) X(m_maybeReverseSpeed) X(m_reverseSyncStep) X(m_ballRollSpeed) X(m_isDashing) \
+    X(m_dashFireFrame) X(m_groundObjectMaterial) X(m_vehicleSize) X(m_playerSpeed) \
+    X(m_lastPortalPos) X(m_touchingGround) X(m_lastLandTime) X(m_decelerationRamp) \
+    X(m_isRising) X(m_lastGroundXDeltaTime) X(m_decreaseBoostSlide) X(m_isLocked) X(m_controlsDisabled) \
+    X(m_lastGroundedPos) X(m_lastActivatedPortal) X(m_hasEverJumped) X(m_hasEverHitRing) X(m_totalTime) \
+    X(m_diagonalYStep) X(m_stateOnGround) X(m_stateBoostY) \
+    X(m_stateBoostX) X(m_stateNoWallPush) X(m_stateScale) X(m_isOnIce) X(m_wasTouchingGround) \
+    X(m_wasCollidingTopOrBottom) X(m_slopeJumpCount) X(m_slopeJumpResetTime) X(m_changedDirectionsTime) \
+    X(m_slopeEndTime) X(m_isMoving) X(m_stateNoAutoJump) X(m_stateDartSlide) X(m_stateHitHead) \
+    X(m_stateFlipGravity) X(m_gravityMod) X(m_stateForce) X(m_stateForceVector) X(m_affectedByForces) \
+    X(m_lastMovedTime) X(m_playerSpeedAC) X(m_inputsLocked) X(m_isOutOfBounds) X(m_fallStartY) \
+    X(m_ignoreDamage) X(m_lastCheckpointTime) X(m_shouldTryPlacingCheckpoint) X(m_canPlaceCheckpoint) \
+    X(m_onFlyCheckpointTries)
+
+    // the containers are empty most of the time, so copying them is skipped then
+#define AFTERFLOW_GHOST_CONTAINERS(X) \
+    X(m_rotateObjectsRelated) X(m_potentialSlopeMap) X(m_usedRings) X(m_touchedRings) \
+    X(m_touchedForceIds) X(m_holdingButtons)
+
+    struct GhostSnapshot {
+#define AFTERFLOW_DECLARE_FIELD(field) decltype(PlayerObject::field) field {};
+        AFTERFLOW_GHOST_FIELDS(AFTERFLOW_DECLARE_FIELD)
+        AFTERFLOW_GHOST_CONTAINERS(AFTERFLOW_DECLARE_FIELD)
+#undef AFTERFLOW_DECLARE_FIELD
+        bool ringJumpedSincePress = false;
+        CCPoint nodePosition;
+        float nodeRotation = 0.f;
+        float nodeScale = 1.f;
+        GameObject* groundObject = nullptr;
+        std::vector<CCObject*> touchingRings;
+    };
+
+    // how a simulated tick went. Stopped: a portal or a teleport, nothing is predicted past those
+    enum class TickEnd { Unknown, Alive, Died, Stopped };
+
+    // one tick of the idle run: what happens when the button stays as it is. every delay runs
+    // through the same ticks until its press, so it starts from here instead of from the click. and
+    // when nothing is left of a press, the rest of its run is the idle run again
+    struct IdleTick {
+        struct Object {
+            ObjSnapshot before;
+            ObjSnapshot now;
+        };
+
+        // everything right before the tick
+        GhostSnapshot ghosts[2];
+        std::vector<Object> objects;
+        std::unordered_map<GameObject*, int> touchTicks[2];
+        std::unordered_set<GameObject*> disabledObjects;
+        int firstOrbTouchTick = -1;
+        int orbUseTick = -1;
+
+        // the tick itself
+        TickEnd end = TickEnd::Unknown;
+        bool isFirstOnGround = false;
+        bool isOnGround = false;
+        bool hasTouchedOrb = false;
+        bool hasUsedOrb = false;
+    };
+
+    // an object of a section that can matter to a ghost
+    struct SectionObject {
+        GameObject* gameObject;
+        uint64_t typeMask;
+        float speedValue;
+        // the hitbox with room around it, for objects that do nothing unless they are touched
+        bool isNearOnly;
+        float minX, maxX, minY, maxY;
+    };
+
     struct HoldStats {
         int holdSamples[HOLD_SAMPLE_COUNT] = {};
         int sampleCount = 0;
@@ -765,11 +870,6 @@ namespace {
         int firstOrbTouchTick = -1;
         int orbUseTick = -1;
         bool simPressGrounded = false;
-        RingObject* firstOrbRingObject = nullptr;
-        PlayerObject* firstOrbPlayerObject = nullptr;
-        int orbCloseSampleTick = -1;
-        float orbTouchDistanceSquared = 0.f;
-        float orbCloseDistanceSquared = 0.f;
         RingObject* intendedOrbObject = nullptr;
         RingObject* pressOrbRingObject = nullptr;
         int pressOrbTick = -1;
@@ -800,6 +900,16 @@ namespace {
         std::unordered_set<GameObject*> boostedOrbs[2];
         bool inOrbBoost = false;
         bool orbBoostAllowed = false;
+
+        // only while a click is being judged. nothing in the level moves during that, so the idle
+        // run and the objects of a section are worked out once per click
+        bool isSearching = false;
+        // the entries stay allocated, only the count goes back to 0. a deque, so that they never move
+        std::deque<IdleTick> idleTicks;
+        int idleTickCount = 0;
+        // set when a ghost got into something that cannot be saved. the ticks before it still count
+        bool isIdleClosed = false;
+        std::unordered_map<GameObjectList*, std::vector<SectionObject>> sectionObjects;
     } state;
 
     HoldStats tapHoldHistory, robotHoldHistory, waveHoldHistory, waveGapHistory;
@@ -13050,8 +13160,6 @@ finally {
         state.intendedOrbObject = nullptr;
         state.pressOrbRingObject = nullptr;
         state.pressOrbTick = -1;
-        state.firstOrbRingObject = nullptr;
-        state.firstOrbPlayerObject = nullptr;
         state.forwardedPressOwned = false;
         state.forwardedPressSuperseded = false;
         resetPending();
@@ -13085,12 +13193,20 @@ finally {
     // setPosition. create them for real once (bypassing our suppression);
     // teardown/sweep already null these fields before the nodes are freed.
     void ensureGhostTrails(PlayerObject* ghostPlayer) {
-        if (!ghostPlayer || (ghostPlayer->m_regularTrail && ghostPlayer->m_shipStreak && ghostPlayer->m_waveTrail)) {
+        // most players have no ship trail: the first one in the icon kit is empty, and the game makes
+        // none for it. waiting for it here built all trails again before every single simulation
+        if (!ghostPlayer || (ghostPlayer->m_regularTrail && ghostPlayer->m_waveTrail
+            && (ghostPlayer->m_shipStreak || ghostPlayer->m_shipStreakType <= ShipStreak::ShipFire1))) {
             return;
         }
         g_forceVanillaEffects = true;
         ghostPlayer->setupStreak();
         g_forceVanillaEffects = false;
+        // before the ghosts are ready there is nothing to sweep yet. after that, the sweep behind
+        // every simulation would take the new trails away again
+        if (state.ghostLayerBaseIndex > 0 && state.ghostRenderLayer) {
+            state.ghostLayerBaseIndex = state.ghostRenderLayer->getChildrenCount();
+        }
     }
 
     // the qualified CCNode::setVisible(false) used since the Android fix
@@ -13122,6 +13238,14 @@ finally {
         if (ghostPlayer->m_mainLayer) {
             ghostPlayer->m_mainLayer->setPosition(position);
         }
+    }
+
+    void setGhostRotation(PlayerObject* ghostPlayer, float rotation) {
+        if (ghostArtReady(ghostPlayer)) {
+            ghostPlayer->setRotation(rotation);
+            return;
+        }
+        ghostPlayer->CCNode::setRotation(rotation);
     }
 
     PlayerObject* makeGhost(PlayLayer* gameLayer) {
@@ -13279,7 +13403,15 @@ finally {
         }
     }
 
+    void forgetIdleRun() {
+        state.idleTickCount = 0;
+        state.isIdleClosed = false;
+        state.sectionObjects.clear();
+    }
+
     void sendButton(PlayLayer* gameLayer, bool isDown) {
+        // the player is about to change, so what was simulated for them no longer counts
+        forgetIdleRun();
         state.isInjecting = true;
         state.hasAppliedInput = isDown;
         gameLayer->handleButton(isDown, 1, state.isFirstPlayer);
@@ -13299,6 +13431,27 @@ finally {
         }
         else {
             ghostPlayer->releaseButton(PlayerButton::Jump);
+        }
+    }
+
+    template <class Container>
+    void copyContainer(Container& target, Container const& source) {
+        if (!target.empty() || !source.empty()) {
+            target = source;
+        }
+    }
+
+    // ~PlayerObject releases this one, so a ghost has to hold it itself
+    void setGhostGroundObject(PlayerObject* ghostPlayer, GameObject* groundObject) {
+        if (ghostPlayer->m_maybeLastGroundObject == groundObject) {
+            return;
+        }
+        if (auto* previous = ghostPlayer->m_maybeLastGroundObject) {
+            previous->release();
+        }
+        ghostPlayer->m_maybeLastGroundObject = groundObject;
+        if (groundObject) {
+            groundObject->retain();
         }
     }
 
@@ -13382,6 +13535,9 @@ finally {
         ghostPlayer->m_playEffects = false;
         ghostPlayer->setScale(realPlayer->getScale());
         ghostPlayer->setContentSize(realPlayer->getContentSize());
+        // copyAttributes leaves the angle out, but rotated hazards are checked against the player's
+        // rotated hitbox: without this a run starts at the angle the last one ended with
+        setGhostRotation(ghostPlayer, realPlayer->getRotation());
         ghostPlayer->m_width = realPlayer->m_width;
         ghostPlayer->m_height = realPlayer->m_height;
         ghostPlayer->m_gravityMod = realPlayer->m_gravityMod;
@@ -13500,6 +13656,7 @@ finally {
         ghostPlayer->m_isCurrentSlopeTop = realPlayer->m_isCurrentSlopeTop;
         ghostPlayer->m_slopeStartTime = realPlayer->m_slopeStartTime;
         ghostPlayer->m_slopeEndTime = realPlayer->m_slopeEndTime;
+        ghostPlayer->m_slopeJumpResetTime = realPlayer->m_slopeJumpResetTime;
         ghostPlayer->m_slopeSlidingMaybeRotated = realPlayer->m_slopeSlidingMaybeRotated;
         ghostPlayer->m_stateDartSlide = realPlayer->m_stateDartSlide;
 
@@ -13520,6 +13677,12 @@ finally {
         ghostPlayer->m_brokeBlockSincePress = realPlayer->m_brokeBlockSincePress;
         ghostPlayer->m_prevCollisionTop = realPlayer->m_prevCollisionTop;
         ghostPlayer->m_prevCollisionBottom = realPlayer->m_prevCollisionBottom;
+        ghostPlayer->m_wasCollidingTopOrBottom = realPlayer->m_wasCollidingTopOrBottom;
+        ghostPlayer->m_rotationSpeed = realPlayer->m_rotationSpeed;
+        ghostPlayer->m_isRotating = realPlayer->m_isRotating;
+        ghostPlayer->m_ballSpinning = realPlayer->m_ballSpinning;
+        ghostPlayer->m_gameModeChangedTime = realPlayer->m_gameModeChangedTime;
+        copyContainer(ghostPlayer->m_potentialSlopeMap, realPlayer->m_potentialSlopeMap);
         ghostPlayer->m_collidingWithLeft = realPlayer->m_collidingWithLeft;
         ghostPlayer->m_collidingWithRight = realPlayer->m_collidingWithRight;
         ghostPlayer->m_inputsLocked = realPlayer->m_inputsLocked;
@@ -13530,10 +13693,9 @@ finally {
         ghostPlayer->m_fallStartY = realPlayer->m_fallStartY;
         ghostPlayer->m_lastPortalPos = realPlayer->m_lastPortalPos;
         ghostPlayer->m_wasTeleported = realPlayer->m_wasTeleported;
-        // (container fields like m_touchedForceIds / m_potentialSlopeMap /
-        // m_playerFollowFloats are deliberately not copied: allocating them per
-        // candidate sim measurably hitched input handling, and their sim impact
-        // is speculative) checkpoint scalars: without these the ghost's interval check fires on its
+        // (container fields like m_touchedForceIds / m_playerFollowFloats are deliberately
+        // not copied: their sim impact is speculative)
+        // checkpoint scalars: without these the ghost's interval check fires on its
         // first practice ticks (lastCheckpointTime=0 vs copied totalTime) — placement
         // itself is gated in the PlayerObject hook below, the scalars keep the rest
         // of the ghost's checkpoint logic reading the real player's state
@@ -13553,15 +13715,7 @@ finally {
         // made every ghost destructor extra-release a live level object -
         // heap corruption that surfaced frames later as the removeAllObjects
         // AV / android scudo double-free)
-        if (ghostPlayer->m_maybeLastGroundObject != realPlayer->m_maybeLastGroundObject) {
-            if (auto* previous = ghostPlayer->m_maybeLastGroundObject) {
-                previous->release();
-            }
-            ghostPlayer->m_maybeLastGroundObject = realPlayer->m_maybeLastGroundObject;
-            if (auto* current = ghostPlayer->m_maybeLastGroundObject) {
-                current->retain();
-            }
-        }
+        setGhostGroundObject(ghostPlayer, realPlayer->m_maybeLastGroundObject);
         ghostPlayer->m_collidedObject = realPlayer->m_collidedObject;
         ghostPlayer->m_objectSnappedTo = realPlayer->m_objectSnappedTo;
         ghostPlayer->m_snapDistance = realPlayer->m_snapDistance;
@@ -13650,15 +13804,19 @@ finally {
         state.objectSnapshots.push_back(snapshot);
     }
 
+    void applyObjectSnapshot(ObjSnapshot const& snapshot) {
+        snapshot.gameObject->m_isActivated = snapshot.isObjectActivated;
+        if (snapshot.effectObject) {
+            snapshot.effectObject->m_activated = snapshot.isActivatedByEffect;
+            snapshot.effectObject->m_activatedByPlayer1 = snapshot.byPlayer1;
+            snapshot.effectObject->m_activatedByPlayer2 = snapshot.byPlayer2;
+            snapshot.effectObject->m_animationTriggered = snapshot.animationTriggered;
+        }
+    }
+
     void restoreObjects() {
         for (auto const& snapshot : state.objectSnapshots) {
-            snapshot.gameObject->m_isActivated = snapshot.isObjectActivated;
-            if (snapshot.effectObject) {
-                snapshot.effectObject->m_activated = snapshot.isActivatedByEffect;
-                snapshot.effectObject->m_activatedByPlayer1 = snapshot.byPlayer1;
-                snapshot.effectObject->m_activatedByPlayer2 = snapshot.byPlayer2;
-                snapshot.effectObject->m_animationTriggered = snapshot.animationTriggered;
-            }
+            applyObjectSnapshot(snapshot);
         }
         state.objectSnapshots.clear();
         state.simulationUsedObjects.clear();
@@ -13667,6 +13825,203 @@ finally {
             state.boostedOrbs[ghostIndex].clear();
         }
         state.simulationDisabledObjects.clear();
+    }
+
+    void saveGhost(GhostSnapshot& snapshot, PlayerObject* ghostPlayer) {
+#define AFTERFLOW_SAVE_FIELD(field) snapshot.field = ghostPlayer->field;
+        AFTERFLOW_GHOST_FIELDS(AFTERFLOW_SAVE_FIELD)
+#undef AFTERFLOW_SAVE_FIELD
+#define AFTERFLOW_SAVE_CONTAINER(field) copyContainer(snapshot.field, ghostPlayer->field);
+        AFTERFLOW_GHOST_CONTAINERS(AFTERFLOW_SAVE_CONTAINER)
+#undef AFTERFLOW_SAVE_CONTAINER
+        snapshot.ringJumpedSincePress = ghostPlayer->m_ringJumpedSincePress;
+        snapshot.nodePosition = ghostPlayer->getPosition();
+        snapshot.nodeRotation = ghostPlayer->getRotation();
+        snapshot.nodeScale = ghostPlayer->getScale();
+        snapshot.groundObject = ghostPlayer->m_maybeLastGroundObject;
+        snapshot.touchingRings.clear();
+        if (auto* rings = ghostPlayer->m_touchingRings) {
+            for (unsigned index = 0; index < rings->count(); ++index) {
+                snapshot.touchingRings.push_back(rings->objectAtIndex(index));
+            }
+        }
+    }
+
+    // copyState has run for the same click, so the gamemode and the art are already right
+    void loadGhost(PlayerObject* ghostPlayer, GhostSnapshot const& snapshot) {
+        ensureGhostTrails(ghostPlayer);
+        ghostPlayer->CCNode::setVisible(false);
+        if (ghostPlayer->m_vehicleSize != snapshot.m_vehicleSize) {
+            ghostPlayer->togglePlayerScale(snapshot.m_vehicleSize < 1.f, true);
+        }
+        if (ghostPlayer->getScale() != snapshot.nodeScale) {
+            ghostPlayer->setScale(snapshot.nodeScale);
+        }
+        setGhostPosition(ghostPlayer, snapshot.nodePosition);
+        setGhostRotation(ghostPlayer, snapshot.nodeRotation);
+#define AFTERFLOW_LOAD_FIELD(field) ghostPlayer->field = snapshot.field;
+        AFTERFLOW_GHOST_FIELDS(AFTERFLOW_LOAD_FIELD)
+#undef AFTERFLOW_LOAD_FIELD
+#define AFTERFLOW_LOAD_CONTAINER(field) copyContainer(ghostPlayer->field, snapshot.field);
+        AFTERFLOW_GHOST_CONTAINERS(AFTERFLOW_LOAD_CONTAINER)
+#undef AFTERFLOW_LOAD_CONTAINER
+        ghostPlayer->m_ringJumpedSincePress = snapshot.ringJumpedSincePress;
+        // worked out again from the position when the next collision check asks for them
+        ghostPlayer->m_isObjectRectDirty = true;
+        ghostPlayer->m_isOrientedBoxDirty = true;
+        ghostPlayer->m_pendingCheckpoint = nullptr;
+        setGhostGroundObject(ghostPlayer, snapshot.groundObject);
+        if (auto* rings = ghostPlayer->m_touchingRings) {
+            if (rings->count() > 0) {
+                rings->removeAllObjects();
+            }
+            for (auto* ring : snapshot.touchingRings) {
+                rings->addObject(ring);
+            }
+        }
+    }
+
+    ObjSnapshot readObject(ObjSnapshot const& known) {
+        ObjSnapshot now = known;
+        now.isObjectActivated = known.gameObject->m_isActivated;
+        if (auto* effectObject = known.effectObject) {
+            now.isActivatedByEffect = effectObject->m_activated;
+            now.byPlayer1 = effectObject->m_activatedByPlayer1;
+            now.byPlayer2 = effectObject->m_activatedByPlayer2;
+            now.animationTriggered = effectObject->m_animationTriggered;
+        }
+        return now;
+    }
+
+    bool isSameObject(ObjSnapshot const& first, ObjSnapshot const& second) {
+        return first.isObjectActivated == second.isObjectActivated && first.isActivatedByEffect == second.isActivatedByEffect
+            && first.byPlayer1 == second.byPlayer1 && first.byPlayer2 == second.byPlayer2
+            && first.animationTriggered == second.animationTriggered;
+    }
+
+    // adds the state of the ghosts and of everything they touched as the next tick of the idle run
+    void saveIdleTick(bool isSecondPlayer, int firstOrbTouchTick, int orbUseTick) {
+        if (state.idleTicks.size() <= static_cast<size_t>(state.idleTickCount)) {
+            state.idleTicks.emplace_back();
+        }
+        auto& idle = state.idleTicks[state.idleTickCount++];
+        saveGhost(idle.ghosts[0], state.ghostPlayer1);
+        if (isSecondPlayer) {
+            saveGhost(idle.ghosts[1], state.ghostPlayer2);
+        }
+        idle.objects.clear();
+        for (auto const& before : state.objectSnapshots) {
+            idle.objects.push_back({ before, readObject(before) });
+        }
+        for (int ghostIndex = 0; ghostIndex < 2; ++ghostIndex) {
+            copyContainer(idle.touchTicks[ghostIndex], state.ghostTouchTicks[ghostIndex]);
+        }
+        copyContainer(idle.disabledObjects, state.simulationDisabledObjects);
+        idle.firstOrbTouchTick = firstOrbTouchTick;
+        idle.orbUseTick = orbUseTick;
+        idle.end = TickEnd::Unknown;
+        idle.isFirstOnGround = idle.isOnGround = idle.hasTouchedOrb = idle.hasUsedOrb = false;
+    }
+
+    void loadIdleTick(int tick, bool isSecondPlayer) {
+        auto const& idle = state.idleTicks[tick];
+        // back to how the level has its objects, then to how the idle run left them
+        restoreObjects();
+        loadGhost(state.ghostPlayer1, idle.ghosts[0]);
+        if (isSecondPlayer) {
+            loadGhost(state.ghostPlayer2, idle.ghosts[1]);
+        }
+        for (auto const& object : idle.objects) {
+            state.simulationUsedObjects.insert(object.before.gameObject);
+            state.objectSnapshots.push_back(object.before);
+            applyObjectSnapshot(object.now);
+        }
+        for (int ghostIndex = 0; ghostIndex < 2; ++ghostIndex) {
+            copyContainer(state.ghostTouchTicks[ghostIndex], idle.touchTicks[ghostIndex]);
+        }
+        copyContainer(state.simulationDisabledObjects, idle.disabledObjects);
+    }
+
+    template <class Value>
+    bool isSameValue(Value const& first, Value const& second) {
+        if constexpr (std::is_same_v<Value, CCPoint>) {
+            return first.x == second.x && first.y == second.y;
+        }
+        else {
+            return first == second;
+        }
+    }
+
+    bool isSameGhost(PlayerObject* ghostPlayer, GhostSnapshot const& snapshot) {
+        // these differ in almost every run that is not idle, so they come first
+        if (ghostPlayer->getPositionY() != snapshot.nodePosition.y || ghostPlayer->m_yVelocity != snapshot.m_yVelocity
+            || ghostPlayer->getPositionX() != snapshot.nodePosition.x || ghostPlayer->getRotation() != snapshot.nodeRotation
+            || ghostPlayer->getScale() != snapshot.nodeScale || ghostPlayer->m_maybeLastGroundObject != snapshot.groundObject) {
+            return false;
+        }
+#define AFTERFLOW_COMPARE_FIELD(field) if (!isSameValue(ghostPlayer->field, snapshot.field)) { return false; }
+        AFTERFLOW_GHOST_FIELDS(AFTERFLOW_COMPARE_FIELD)
+#undef AFTERFLOW_COMPARE_FIELD
+        // a press forgets which orbs were used before it, but without the button none of them fires
+        if (state.hasAppliedInput && (ghostPlayer->m_usedRings != snapshot.m_usedRings
+            || ghostPlayer->m_ringJumpedSincePress != snapshot.ringJumpedSincePress)) {
+            return false;
+        }
+        if (ghostPlayer->m_touchedRings != snapshot.m_touchedRings || ghostPlayer->m_potentialSlopeMap != snapshot.m_potentialSlopeMap
+            || ghostPlayer->m_touchedForceIds != snapshot.m_touchedForceIds) {
+            return false;
+        }
+        auto* rings = ghostPlayer->m_touchingRings;
+        size_t const ringCount = rings ? rings->count() : 0;
+        if (ringCount != snapshot.touchingRings.size()) {
+            return false;
+        }
+        for (size_t index = 0; index < ringCount; ++index) {
+            if (rings->objectAtIndex(static_cast<unsigned>(index)) != snapshot.touchingRings[index]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // whether nothing is left of a press: from here on its run goes just like the idle one
+    bool isIdleAgain(IdleTick const& idle, bool isSecondPlayer) {
+        if (!isSameGhost(state.ghostPlayer1, idle.ghosts[0]) || (isSecondPlayer && !isSameGhost(state.ghostPlayer2, idle.ghosts[1]))) {
+            return false;
+        }
+        // the same objects have to be used up
+        auto findObject = [&idle](GameObject* gameObject) {
+            return std::find_if(idle.objects.begin(), idle.objects.end(), [gameObject](auto const& object) { return object.before.gameObject == gameObject; });
+        };
+        for (auto const& before : state.objectSnapshots) {
+            auto const object = findObject(before.gameObject);
+            if (!isSameObject(readObject(before), object == idle.objects.end() ? before : object->now)) {
+                return false;
+            }
+        }
+        for (auto const& object : idle.objects) {
+            if (!isSameObject(object.before, object.now) && !state.simulationUsedObjects.contains(object.before.gameObject)) {
+                return false;
+            }
+        }
+        // for objects that work again after the player has left them, only the last tick counts
+        auto isStillTouched = [](std::unordered_map<GameObject*, int> const& touchTicks, GameObject* gameObject) {
+            auto const touch = touchTicks.find(gameObject);
+            return touch != touchTicks.end() && touch->second >= state.simulationTick - 1;
+        };
+        for (int ghostIndex = 0; ghostIndex < 2; ++ghostIndex) {
+            for (auto const& [gameObject, tick] : state.ghostTouchTicks[ghostIndex]) {
+                if (isStillTouched(state.ghostTouchTicks[ghostIndex], gameObject) != isStillTouched(idle.touchTicks[ghostIndex], gameObject)) {
+                    return false;
+                }
+            }
+            for (auto const& [gameObject, tick] : idle.touchTicks[ghostIndex]) {
+                if (isStillTouched(state.ghostTouchTicks[ghostIndex], gameObject) != isStillTouched(idle.touchTicks[ghostIndex], gameObject)) {
+                    return false;
+                }
+            }
+        }
+        return state.simulationDisabledObjects == idle.disabledObjects;
     }
 
     float orbDistanceSq(PlayerObject* playerObject, RingObject* ringObject) {
@@ -13683,6 +14038,58 @@ finally {
     void advanceGhost(PlayerObject* ghostPlayer, float deltaTime) {
         ghostPlayer->update(deltaTime);
         ghostPlayer->updateRotation(deltaTime);
+    }
+
+    // the objects of a section that can matter to a ghost, in their order
+    std::vector<SectionObject> const& objectsOfSection(GameObjectList* gameObjects, int gameObjectCount) {
+        auto const [section, isNew] = state.sectionObjects.try_emplace(gameObjects);
+        auto& objects = section->second;
+        if (!isNew) {
+            return objects;
+        }
+        uint64_t const keptTypesMask = state.smartEnabled ? (COLLIDING_OBJECT_TYPES | INTERACTABLE_OBJECT_TYPES) : COLLIDING_OBJECT_TYPES;
+        for (int index = 0; index < gameObjectCount; ++index) {
+            auto* gameObject = (*gameObjects)[index];
+            if (!gameObject) {
+                continue;
+            }
+            auto const objectType = static_cast<unsigned>(gameObject->m_objectType);
+            SectionObject object {};
+            object.gameObject = gameObject;
+            object.typeMask = objectType < 64 ? (1ull << objectType) : 0;
+            if (!(object.typeMask & keptTypesMask)) {
+                if (!state.smartEnabled) {
+                    continue;
+                }
+                bool const isPortal = (object.typeMask & (MODE_PORTAL_OBJECT_TYPES | SIZE_PORTAL_OBJECT_TYPES)) != 0;
+                object.speedValue = isPortal ? 0.f : speedPortalValue(gameObject->m_objectID);
+                if (!isPortal && object.speedValue <= 0.f) {
+                    continue;
+                }
+            }
+            object.isNearOnly = (object.typeMask & NEAR_OBJECT_TYPES) != 0;
+            if (object.isNearOnly) {
+                auto const& rectangle = gameObject->getObjectRect();
+                // the game checks slopes with a bigger hitbox than their own
+                float const margin = NEAR_MARGIN
+                    + (object.typeMask == typeBit(GameObjectType::Slope) ? std::max(rectangle.size.width, rectangle.size.height) : 0.f);
+                object.minX = rectangle.origin.x - margin;
+                object.minY = rectangle.origin.y - margin;
+                object.maxX = rectangle.origin.x + rectangle.size.width + margin;
+                object.maxY = rectangle.origin.y + rectangle.size.height + margin;
+                if (gameObject->m_objectRadius > 0.f) {
+                    // round hazards are checked by the distance to their center
+                    CCPoint const center = gameObject->getRealPosition();
+                    float const reach = gameObject->m_objectRadius * std::max({ 1.f, gameObject->m_scaleX, gameObject->m_scaleY }) + margin;
+                    object.minX = std::min(object.minX, center.x - reach);
+                    object.minY = std::min(object.minY, center.y - reach);
+                    object.maxX = std::max(object.maxX, center.x + reach);
+                    object.maxY = std::max(object.maxY, center.y + reach);
+                }
+            }
+            objects.push_back(object);
+        }
+        return objects;
     }
 
     void clearCollisionLog(CCDictionary* log) {
@@ -13727,6 +14134,121 @@ finally {
         int gapTicks = 4;
     };
 
+    // one long simulation in a dense level could stall the main thread for seconds (freeze, then
+    // death from the late input), so the time is checked during a run as well
+    bool isOutOfTime() {
+        return state.clickBudgetActive && clickMs() > std::max(state.budgetMilliseconds + 10.0, MID_SIM_ABORT_MS);
+    }
+
+    // one tick of the ghosts. the button is pressed or let go before this
+    TickEnd simulateTick(PlayLayer* gameLayer, bool isSecondPlayer, int tick) {
+        state.simulationTick = tick;
+        // the press took a teleport orb: the ghost is no longer where it would move on from
+        if (state.hasGhostTeleported) {
+            return TickEnd::Stopped;
+        }
+        float deltaTime = state.tickLengthSeconds;
+        if (!(deltaTime > 0.001f && deltaTime < 2.0f)) {
+            deltaTime = TICK_DURATION;
+        }
+        float const stepDeltaTime = tick == 0 ? deltaTime * state.firstStepScale : deltaTime;
+        advanceGhost(state.ghostPlayer1, stepDeltaTime);
+        if (isSecondPlayer) {
+            advanceGhost(state.ghostPlayer2, stepDeltaTime);
+        }
+        releaseAutoClicks();
+        if (state.hasGhostDied) {
+            return TickEnd::Died;
+        }
+
+        checkGhost(gameLayer, state.ghostPlayer1, deltaTime);
+        if (!state.hasGhostDied && isSecondPlayer) {
+            checkGhost(gameLayer, state.ghostPlayer2, deltaTime);
+        }
+
+        if (state.isProbing) {
+            for (auto& probeOrb : state.probeOrbCandidates) {
+                float probeDistanceSquared = orbDistanceSq(probeOrb.playerObject, probeOrb.ringObject);
+                if (probeDistanceSquared < probeOrb.closeDistanceSquared) {
+                    probeOrb.closeDistanceSquared = probeDistanceSquared;
+                    probeOrb.closeSampleTick = tick;
+                }
+            }
+        }
+        if (state.hasGhostDied) {
+            return TickEnd::Died;
+        }
+        return state.hasGhostHitPortal || state.hasGhostTeleported ? TickEnd::Stopped : TickEnd::Alive;
+    }
+
+    // plays the idle run on until this tick is known, or how the run ends. false when time is up
+    bool extendIdleRun(PlayLayer* gameLayer, PlayerObject* player1, PlayerObject* player2, bool isSecondPlayer, int lastTick) {
+        if (state.idleTickCount == 0) {
+            copyState(state.ghostPlayer1, player1);
+            if (isSecondPlayer) {
+                copyState(state.ghostPlayer2, player2);
+            }
+            saveIdleTick(isSecondPlayer, -1, -1);
+        }
+        int tick = state.idleTickCount - 1;
+        if (tick > lastTick || state.isIdleClosed || state.idleTicks[tick].end != TickEnd::Unknown) {
+            return true;
+        }
+        // a run that turned into the idle one waits for this, and its orbs are its own
+        int const firstOrbTouchTick = state.firstOrbTouchTick;
+        int const orbUseTick = state.orbUseTick;
+        int const inputTickIndex = state.inputTickIndex;
+        state.inputTickIndex = std::numeric_limits<int>::max();
+        loadIdleTick(tick, isSecondPlayer);
+        state.isHeld1 = state.isHeld2 = state.hasAppliedInput;
+
+        bool isInTime = true;
+        for (; tick <= lastTick; ++tick) {
+            if ((tick & 7) == 0 && isOutOfTime()) {
+                isInTime = false;
+                break;
+            }
+            state.firstOrbTouchTick = -1;
+            state.orbUseTick = -1;
+            auto& idle = state.idleTicks[tick];
+            TickEnd const tickEnd = simulateTick(gameLayer, isSecondPlayer, tick);
+            // a dash holds on to its orb, which belongs to one ghost at a time
+            if (tickEnd == TickEnd::Alive && (state.idleTickCount >= MAX_IDLE_TICKS || state.ghostPlayer1->m_isDashing != player1->m_isDashing
+                || (isSecondPlayer && state.ghostPlayer2->m_isDashing != player2->m_isDashing))) {
+                state.isIdleClosed = true;
+                break;
+            }
+            idle.end = tickEnd;
+            idle.hasTouchedOrb = state.firstOrbTouchTick >= 0;
+            idle.hasUsedOrb = state.orbUseTick >= 0;
+            idle.isFirstOnGround = state.ghostPlayer1->m_isOnGround;
+            idle.isOnGround = idle.isFirstOnGround && (!isSecondPlayer || state.ghostPlayer2->m_isOnGround);
+            if (tickEnd != TickEnd::Alive) {
+                break;
+            }
+            saveIdleTick(isSecondPlayer, idle.firstOrbTouchTick >= 0 ? idle.firstOrbTouchTick : state.firstOrbTouchTick,
+                idle.orbUseTick >= 0 ? idle.orbUseTick : state.orbUseTick);
+        }
+
+        state.hasGhostDied = false;
+        state.hasGhostHitPortal = false;
+        state.hasGhostTeleported = false;
+        state.firstOrbTouchTick = firstOrbTouchTick;
+        state.orbUseTick = orbUseTick;
+        state.inputTickIndex = inputTickIndex;
+        return isInTime;
+    }
+
+    void noteIdleOrbs(int tick) {
+        auto const& idle = state.idleTicks[tick];
+        if (idle.hasTouchedOrb && state.firstOrbTouchTick < 0) {
+            state.firstOrbTouchTick = tick;
+        }
+        if (idle.hasUsedOrb && state.orbUseTick < 0) {
+            state.orbUseTick = tick;
+        }
+    }
+
     int simulate(PlayLayer* gameLayer, PlayerObject* player1, PlayerObject* player2, bool isDual, int delayTicks, bool isDown, int horizonTicks, int releaseAfterTicks,
         int stopAtTick, SimEnd* simulationEnd) {
         if (!simulationEnd) {
@@ -13741,11 +14263,6 @@ finally {
         state.firstOrbTouchTick = -1;
         state.orbUseTick = -1;
         state.simPressGrounded = false;
-        state.firstOrbRingObject = nullptr;
-        state.firstOrbPlayerObject = nullptr;
-        state.orbCloseSampleTick = -1;
-        state.orbTouchDistanceSquared = 0.f;
-        state.orbCloseDistanceSquared = 0.f;
         state.pressOrbRingObject = nullptr;
         state.pressOrbTick = -1;
         state.pressOrbFiredTick = -1;
@@ -13793,13 +14310,34 @@ finally {
             state.realRectanglePlayer1 = player1->getObjectRect();
             state.realRectanglePlayer2 = isSecondPlayer ? player2->getObjectRect() : state.realRectanglePlayer1;
         }
-        copyState(state.ghostPlayer1, player1);
-        if (isSecondPlayer) {
-            copyState(state.ghostPlayer2, player2);
-        }
-        state.isHeld1 = state.isHeld2 = state.hasAppliedInput;
         state.isAuto1 = state.isAuto2 = false;
         state.autoReleaseTick1 = state.autoReleaseTick2 = -1;
+        if (!state.isSearching) {
+            // the level may have moved on since the last run
+            forgetIdleRun();
+        }
+
+        // the idle run is needed up to the press, and until a press that changed nothing would show
+        bool const usesIdleRun = !state.skipPressHandling && !state.waveVersion46Mode;
+        bool canTurnIdle = usesIdleRun && releaseAfterTicks >= 0 && isDown != state.hasAppliedInput;
+        int const idleTicksNeeded = usesIdleRun ? delayTicks + (canTurnIdle ? releaseAfterTicks + 1 : 0) : 0;
+        if (state.idleTickCount <= idleTicksNeeded
+            && !extendIdleRun(gameLayer, player1, player2, isSecondPlayer, idleTicksNeeded > 0 ? idleTicksNeeded + IDLE_STEP_TICKS : -1)) {
+            *simulationEnd = SimEnd::StopSearch;
+            return 0;
+        }
+        int const firstTick = usesIdleRun ? std::min(delayTicks, state.idleTickCount - 1) : 0;
+        auto const& firstIdleTick = state.idleTicks[firstTick];
+        state.firstOrbTouchTick = firstIdleTick.firstOrbTouchTick;
+        state.orbUseTick = firstIdleTick.orbUseTick;
+        if (firstTick < delayTicks && usesIdleRun && firstIdleTick.end != TickEnd::Unknown) {
+            // the player does not get as far as this press
+            noteIdleOrbs(firstTick);
+            *simulationEnd = SimEnd::StopSearch;
+            return 0;
+        }
+        loadIdleTick(firstTick, isSecondPlayer);
+        state.isHeld1 = state.isHeld2 = state.hasAppliedInput;
 
         bool isWaveRun = player1->m_isDart || (isSecondPlayer && player2->m_isDart);
         if (state.waveVersion46Mode && isWaveRun && delayTicks > 0 && !state.skipPressHandling) {
@@ -13807,11 +14345,6 @@ finally {
             if (isSecondPlayer) {
                 pressGhost(state.ghostPlayer2, !isDown);
             }
-        }
-
-        float deltaTime = state.tickLengthSeconds;
-        if (!(deltaTime > 0.001f && deltaTime < 2.0f)) {
-            deltaTime = TICK_DURATION;
         }
 
         bool isFlyingRun = isFlying(player1) || (isDual && player2 && isFlying(player2));
@@ -13824,95 +14357,82 @@ finally {
         int survivedTicks = 0;
         int airborneTicks = 0;
         int groundedTicks = 0;
-        int currentTick = 0;
-        bool hasDied = false;
+        int currentTick = firstTick;
+        TickEnd tickEnd = TickEnd::Alive;
         bool isSafe = false;
+        // nothing is left of the press, so the idle run already knows the rest
+        bool isIdle = false;
 
         for (; currentTick < totalTicks; ++currentTick) {
             state.simulationTick = currentTick;
-            // the click budget used to be checked only between candidates, so one
-            // long simulation in a dense level could stall the main thread for
-            // seconds (freeze, then death from the late input); abort mid-sim instead
-            if ((currentTick & 7) == 0 && state.clickBudgetActive && clickMs() > std::max(state.budgetMilliseconds + 10.0, MID_SIM_ABORT_MS)) {
+            if ((currentTick & 7) == 0 && isOutOfTime()) {
                 *simulationEnd = SimEnd::StopSearch;
                 break;
             }
 
-            if (currentTick == delayTicks && !state.skipPressHandling) {
-                state.simPressGrounded = state.ghostPlayer1->m_isOnGround && (!isSecondPlayer || state.ghostPlayer2->m_isOnGround);
-                pressGhost(state.ghostPlayer1, isDown, true);
-                if (isSecondPlayer) {
-                    pressGhost(state.ghostPlayer2, isDown, true);
+            if (canTurnIdle && !isIdle && currentTick > delayTicks + std::max(releaseAfterTicks, state.retapTick >= 0 ? state.retapTick + 5 : 0)
+                && currentTick < state.idleTickCount && isIdleAgain(state.idleTicks[currentTick], isSecondPlayer)) {
+                if (!extendIdleRun(gameLayer, player1, player2, isSecondPlayer, totalTicks - 1)) {
+                    *simulationEnd = SimEnd::StopSearch;
+                    break;
                 }
+                isIdle = true;
             }
-            if (state.retapTick >= 0) {
-                int tick = currentTick - delayTicks - state.retapTick;
-                if (tick == 0 || tick == 1 || tick == 5) {
-                    pressGhost(state.ghostPlayer1, tick == 1);
+            if (isIdle && state.idleTicks[currentTick].end == TickEnd::Unknown) {
+                // the idle run could not be saved any further, so this one goes on by itself
+                isIdle = canTurnIdle = false;
+                loadIdleTick(currentTick, isSecondPlayer);
+            }
+
+            bool isFirstOnGround = false;
+            bool isGrounded = false;
+            if (isIdle) {
+                auto const& idle = state.idleTicks[currentTick];
+                noteIdleOrbs(currentTick);
+                tickEnd = idle.end;
+                isFirstOnGround = idle.isFirstOnGround;
+                isGrounded = idle.isOnGround;
+            }
+            else {
+                if (currentTick == delayTicks && !state.skipPressHandling) {
+                    state.simPressGrounded = state.ghostPlayer1->m_isOnGround && (!isSecondPlayer || state.ghostPlayer2->m_isOnGround);
+                    pressGhost(state.ghostPlayer1, isDown, true);
                     if (isSecondPlayer) {
-                        pressGhost(state.ghostPlayer2, tick == 1);
+                        pressGhost(state.ghostPlayer2, isDown, true);
                     }
                 }
-            }
-            if (isDown && releaseAfterTicks >= 0 && currentTick == delayTicks + releaseAfterTicks && state.ghostPlayer1->m_isDashing) {
-                ++releaseAfterTicks;
-            }
-            if (releaseAfterTicks >= 0 && currentTick == delayTicks + releaseAfterTicks) {
-                pressGhost(state.ghostPlayer1, !isDown);
-                if (isSecondPlayer) {
-                    pressGhost(state.ghostPlayer2, !isDown);
-                }
-            }
-            // the press took a teleport orb: the ghost is no longer where it would move on from
-            if (state.hasGhostTeleported) {
-                isSafe = currentTick >= delayTicks;
-                break;
-            }
-            float stepDeltaTime = currentTick == 0 ? deltaTime * state.firstStepScale : deltaTime;
-            advanceGhost(state.ghostPlayer1, stepDeltaTime);
-            if (isSecondPlayer) {
-                advanceGhost(state.ghostPlayer2, stepDeltaTime);
-            }
-            releaseAutoClicks();
-            if (state.hasGhostDied) {
-                hasDied = true;
-                break;
-            }
-
-            checkGhost(gameLayer, state.ghostPlayer1, deltaTime);
-            if (!state.hasGhostDied && isSecondPlayer) {
-                checkGhost(gameLayer, state.ghostPlayer2, deltaTime);
-            }
-
-            if (state.firstOrbRingObject && state.firstOrbPlayerObject && state.orbCloseSampleTick >= 0) {
-                float orbDistanceSquared = orbDistanceSq(state.firstOrbPlayerObject, state.firstOrbRingObject);
-                if (orbDistanceSquared < state.orbCloseDistanceSquared) {
-                    state.orbCloseDistanceSquared = orbDistanceSquared;
-                    state.orbCloseSampleTick = state.simulationTick;
-                }
-            }
-            if (state.isProbing) {
-                for (auto& probeOrb : state.probeOrbCandidates) {
-                    float probeDistanceSquared = orbDistanceSq(probeOrb.playerObject, probeOrb.ringObject);
-                    if (probeDistanceSquared < probeOrb.closeDistanceSquared) {
-                        probeOrb.closeDistanceSquared = probeDistanceSquared;
-                        probeOrb.closeSampleTick = state.simulationTick;
+                if (state.retapTick >= 0) {
+                    int tick = currentTick - delayTicks - state.retapTick;
+                    if (tick == 0 || tick == 1 || tick == 5) {
+                        pressGhost(state.ghostPlayer1, tick == 1);
+                        if (isSecondPlayer) {
+                            pressGhost(state.ghostPlayer2, tick == 1);
+                        }
                     }
                 }
-            }
-            if (state.hasGhostDied) {
-                hasDied = true;
-                break;
-            }
-            if (state.hasGhostHitPortal || state.hasGhostTeleported) {
-                isSafe = currentTick >= delayTicks;
-                break;
+                if (isDown && releaseAfterTicks >= 0 && currentTick == delayTicks + releaseAfterTicks && state.ghostPlayer1->m_isDashing) {
+                    ++releaseAfterTicks;
+                }
+                if (releaseAfterTicks >= 0 && currentTick == delayTicks + releaseAfterTicks) {
+                    pressGhost(state.ghostPlayer1, !isDown);
+                    if (isSecondPlayer) {
+                        pressGhost(state.ghostPlayer2, !isDown);
+                    }
+                }
+                tickEnd = simulateTick(gameLayer, isSecondPlayer, currentTick);
+                isFirstOnGround = state.ghostPlayer1->m_isOnGround;
+                isGrounded = isFirstOnGround && (!isSecondPlayer || state.ghostPlayer2->m_isOnGround);
             }
 
+            if (tickEnd != TickEnd::Alive) {
+                // nothing is predicted past a portal, so getting there after the press is safe
+                isSafe = tickEnd == TickEnd::Stopped && currentTick >= delayTicks;
+                break;
+            }
             if (currentTick < delayTicks) {
                 continue;
             }
-            if (state.ghostPlayer1->m_isOnGround) {
+            if (isFirstOnGround) {
                 state.hasLandedSincePress = true;
             }
             ++survivedTicks;
@@ -13923,7 +14443,6 @@ finally {
                 continue;
             }
 
-            bool isGrounded = state.ghostPlayer1->m_isOnGround && (!isSecondPlayer || state.ghostPlayer2->m_isOnGround);
             if (isGrounded && airborneTicks > 0) {
                 state.hasBaseTouchedDown = true;
             }
@@ -13950,7 +14469,7 @@ finally {
             ++groundedTicks;
         }
 
-        if ((hasDied || state.hasGhostHitPortal || state.hasGhostTeleported) && currentTick < delayTicks) {
+        if (tickEnd != TickEnd::Alive && currentTick < delayTicks) {
             *simulationEnd = SimEnd::StopSearch;
         }
         // restoreObjects + flag clear run in SimGuard on every exit path
@@ -14676,9 +15195,13 @@ finally {
         state.clickSimCount = 0;
         state.clickSimLimit = MAX_SIMS_PER_CLICK;
         state.clickBudgetActive = true;
+        forgetIdleRun();
+        state.isSearching = true;
         struct ClickGuard {
             ~ClickGuard() {
                 state.clickBudgetActive = false;
+                state.isSearching = false;
+                forgetIdleRun();
             }
         } clickGuard;
         auto* playLayer = GameManager::get()->m_playLayer;
@@ -16536,32 +17059,47 @@ class $modify(BufBaseGameLayer, GJBaseGameLayer) {
             GJBaseGameLayer::collisionCheckObjects(playerObject, gameObjects, gameObjectCount, deltaTime);
             return;
         }
-        // not static: vanilla activation below can re-enter this hook (dual player,
-        // teleport, another mod), and a shared buffer would corrupt the outer pass
-        GameObjectList relevantObjects;
-        if (gameObjectCount > 0) {
-            relevantObjects.reserve(static_cast<size_t>(gameObjectCount));
+        if (!playerObject || !gameObjects || gameObjectCount <= 0) {
+            return;
         }
+        // vanilla activation below can re-enter this hook (dual player, teleport, another mod),
+        // and a shared buffer would corrupt the outer pass: every level of that has its own
+        static std::deque<GameObjectList> objectLists;
+        static size_t depth = 0;
+        struct DepthGuard {
+            DepthGuard() {
+                ++depth;
+            }
+            ~DepthGuard() {
+                --depth;
+            }
+        } depthGuard;
+        if (objectLists.size() < depth) {
+            objectLists.emplace_back();
+        }
+        auto& relevantObjects = objectLists[depth - 1];
+        relevantObjects.clear();
 
-        uint64_t keptTypesMask = state.smartEnabled ? (COLLIDING_OBJECT_TYPES | INTERACTABLE_OBJECT_TYPES) : COLLIDING_OBJECT_TYPES;
-        bool hasRectangle = false;
-        CCRect ghostRectangle;
-        bool hasGhostSnapshotRect = false;
-        CCRect ghostSnapshotRect;
-        auto& objectList = *gameObjects;
-        for (int index = 0; index < gameObjectCount; ++index) {
-            auto* gameObject = objectList[index];
-            if (!gameObject) {
+        CCRect const ghostRectangle = playerObject->getObjectRect();
+        CCRect const ghostSnapshotRect(ghostRectangle.origin.x - 30.f, ghostRectangle.origin.y - 30.f,
+            ghostRectangle.size.width + 60.f, ghostRectangle.size.height + 60.f);
+        // only what is far ahead or behind is skipped. blocks and spider orbs can push the ghost a
+        // long way up or down within one check, and what is there has to be known by then
+        bool const isSideways = playerObject->m_isSideways;
+        float const ghostMin = isSideways ? ghostRectangle.origin.y : ghostRectangle.origin.x;
+        float const ghostMax = ghostMin + (isSideways ? ghostRectangle.size.height : ghostRectangle.size.width);
+        for (auto const& object : objectsOfSection(gameObjects, gameObjectCount)) {
+            if (object.isNearOnly
+                && (isSideways ? object.maxY < ghostMin || object.minY > ghostMax : object.maxX < ghostMin || object.minX > ghostMax)) {
                 continue;
             }
-            auto objectType = static_cast<unsigned>(gameObject->m_objectType);
-            uint64_t typeBitMask = objectType < 64 ? (1ull << objectType) : 0;
-            if (keptTypesMask & typeBitMask) {
+            auto* gameObject = object.gameObject;
+            if (object.typeMask & (COLLIDING_OBJECT_TYPES | INTERACTABLE_OBJECT_TYPES)) {
 
                 if (!state.simulationDisabledObjects.empty() && state.simulationDisabledObjects.contains(gameObject)) {
                     continue;
                 }
-                if (state.hasRealRectangle && (typeBitMask & HAZARD_OBJECT_TYPES) && state.simulationTick <= 1) {
+                if (state.hasRealRectangle && (object.typeMask & HAZARD_OBJECT_TYPES) && state.simulationTick <= 1) {
                     auto const& rectangle = gameObject->getObjectRect();
                     if (rectangle.intersectsRect(state.realRectanglePlayer1) || rectangle.intersectsRect(state.realRectanglePlayer2)) {
                         continue;
@@ -16573,39 +17111,17 @@ class $modify(BufBaseGameLayer, GJBaseGameLayer) {
                 // flips their activation. Gated by type mask only: a typeinfo_cast per
                 // object per tick per candidate sim measurably hitch every click.
                 // rings and portals are left out: their own hooks snapshot them.
-                if (((typeBitMask & SNAPSHOT_OBJECT_TYPES) != 0
-                    || gameObject->m_objectType == GameObjectType::CollisionObject)
-                    && playerObject) {
-                    if (!hasGhostSnapshotRect) {
-                        ghostSnapshotRect = playerObject->getObjectRect();
-                        ghostSnapshotRect.origin.x -= 30.f;
-                        ghostSnapshotRect.origin.y -= 30.f;
-                        ghostSnapshotRect.size.width += 60.f;
-                        ghostSnapshotRect.size.height += 60.f;
-                        hasGhostSnapshotRect = true;
-                    }
-                    if (ghostSnapshotRect.intersectsRect(gameObject->getObjectRect())) {
-                        snapshotObject(gameObject);
-                    }
+                if ((object.typeMask & (SNAPSHOT_OBJECT_TYPES | typeBit(GameObjectType::CollisionObject)))
+                    && ghostSnapshotRect.intersectsRect(gameObject->getObjectRect())) {
+                    snapshotObject(gameObject);
                 }
                 continue;
             }
-            if (!state.smartEnabled) {
-                continue;
-            }
-            bool isStopPortal = (MODE_PORTAL_OBJECT_TYPES & typeBitMask) != 0;
-            bool isSizePortal = (SIZE_PORTAL_OBJECT_TYPES & typeBitMask) != 0;
-            float speedValue = (isStopPortal || isSizePortal) ? 0.f : speedPortalValue(gameObject->m_objectID);
-            if (!isStopPortal && !isSizePortal && speedValue <= 0.f) {
-                continue;
-            }
+            bool isStopPortal = (MODE_PORTAL_OBJECT_TYPES & object.typeMask) != 0;
+            bool isSizePortal = (SIZE_PORTAL_OBJECT_TYPES & object.typeMask) != 0;
             // the game skips objects that a trigger turned off, and so does the ghost
             if (gameObject->m_isGroupDisabled || gameObject->m_isDisabled || state.simulationDisabledObjects.contains(gameObject)) {
                 continue;
-            }
-            if (!hasRectangle) {
-                ghostRectangle = playerObject->getObjectRect();
-                hasRectangle = true;
             }
             if (ghostRectangle.intersectsRect(gameObject->getObjectRect())) {
                 // a portal the player already went through does nothing more, even while they
@@ -16628,11 +17144,13 @@ class $modify(BufBaseGameLayer, GJBaseGameLayer) {
                 }
                 else {
                     // sets the jump height and gravity that belong to the speed as well
-                    playerObject->updateTimeMod(speedValue, true);
+                    playerObject->updateTimeMod(object.speedValue, true);
                 }
             }
         }
-        GJBaseGameLayer::collisionCheckObjects(playerObject, &relevantObjects, static_cast<int>(relevantObjects.size()), deltaTime);
+        if (!relevantObjects.empty()) {
+            GJBaseGameLayer::collisionCheckObjects(playerObject, &relevantObjects, static_cast<int>(relevantObjects.size()), deltaTime);
+        }
     }
 
     void handleButton(bool isDown, int buttonId, bool isFirstPlayer) {
@@ -16657,11 +17175,6 @@ class $modify(BufBaseGameLayer, GJBaseGameLayer) {
             state.hasTouchedOrb = true;
             if (state.firstOrbTouchTick < 0) {
                 state.firstOrbTouchTick = state.simulationTick;
-                state.firstOrbRingObject = ringObject;
-                state.firstOrbPlayerObject = playerObject;
-                state.orbTouchDistanceSquared = orbDistanceSq(playerObject, ringObject);
-                state.orbCloseSampleTick = state.simulationTick;
-                state.orbCloseDistanceSquared = state.orbTouchDistanceSquared;
             }
 
             // Record every orb that is reached while the simulated button is genuinely held, including gravity

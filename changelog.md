@@ -1,3 +1,12 @@
+# v2.30.18
+## Changed
+- Finding the right moment for a click is almost 4 times faster, so long stages save more clicks, most of all on phones.
+
+## Fixed
+- Long stages such as 240 ticks often stopped searching much earlier than that.
+- Players without a ship trail lost search time on every click.
+- The prediction could start with the wrong angle of the player.
+
 # v2.30.17
 ## Added
 - Auto update. When there is a new version, Afterflow downloads and installs it from the main menu and restarts the game without asking. It never starts during a level. It is on by default, and you can switch it off on the settings page to be asked first.
