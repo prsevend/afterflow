@@ -44,6 +44,7 @@
 #include <functional>
 #include <limits>
 #include <mutex>
+#include <numeric>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -122,7 +123,14 @@ namespace {
 
     constexpr int HOLD_SAMPLE_COUNT = 8;
     constexpr int SPIDER_LAND_TICKS = 12;
-    constexpr int SPAM_STREAK_COUNT = 3;
+    // spamming is 4 clicks with less than this many ticks between them on average: 32 are 7.5
+    // clicks a second. a ship is tapped faster than that on purpose
+    constexpr int SPAM_GAP_COUNT = 3;
+    constexpr int SPAM_GAP_TICKS = 32;
+    constexpr int SHIP_SPAM_GAP_TICKS = 24;
+    // a tight wave or straight flying takes 7 to 12 clicks a second, so only more than 15 are
+    // spamming there
+    constexpr int FLYING_SPAM_GAP_TICKS = 16;
     constexpr int WAVE_MIN_TURN_TICKS = 6;
     constexpr int WAVE_ESCAPE_TICKS = 16;
     constexpr int WAVE_TURN_MARGIN_TICKS[] = { 4, 8, 12 };
@@ -135,6 +143,10 @@ namespace {
     constexpr int IDLE_STEP_TICKS = 8;
     // how far around its hitbox a block or hazard is still looked at
     constexpr float NEAR_MARGIN = 40.f;
+    constexpr int MOVE_TRIGGER_ID = 901;
+    // the game moves the groups before the player in the same tick
+    constexpr int MOTION_TICK_OFFSET = 0;
+    constexpr int MOTION_LOOKAHEAD_TICKS = 300;
     // a single simulation is only cut off past this, so dense levels on slow devices
     // still get an answer instead of silently playing every click raw
     constexpr double MID_SIM_ABORT_MS = 50.0;
@@ -144,6 +156,17 @@ namespace {
     constexpr int SIMS_PER_DELAY = 6;
     // how much longer an orb press has to live to be delayed for it: 24 ticks are 0.1 seconds
     constexpr int ORB_SAVE_MIN_GAIN_TICKS = 24;
+    // how many orbs after the current one a click looks at, how long the clicks on them are, and how
+    // much is tried for one moment on the current orb
+    constexpr int PLAN_DEPTH = 3;
+    constexpr int PLAN_HOLD_TICKS = 4;
+    constexpr int PLAN_MAX_RUNS = 60;
+    // the way is free after landing for this long, or after flying on for a while without an orb
+    constexpr int PLAN_LANDED_TICKS = 12;
+    constexpr int PLAN_FREE_TICKS = 200;
+    // enough time for the next click. a click can be made later but never earlier, so this is what
+    // the player gets for being late
+    constexpr int PLAN_ROOM_TICKS = 12;
     // an orb click that lives this long after its orb (0.2 seconds) is good as it is
     constexpr int ORB_PLAYABLE_TICKS = 48;
     // a delayed press must still fire its orb when it lands this much later. the delay that lives
@@ -440,12 +463,16 @@ namespace {
         "spiderRing_001.png", "teleportRing_001.png", "dropRing_01_001.png"
     };
 
+    // the longest orb window, the same as the longest stage. it starts at 10
+    constexpr int ORB_WINDOW_MAX = CUSTOM_TICKS_MAX;
+    constexpr int ORB_WINDOW_DEFAULT = 10;
+
     int g_orbWindowOffsets[ORB_CONFIG_COUNT] = {};
     bool g_orbTypeEnabled[ORB_CONFIG_COUNT] = {};
     bool g_orbConfigLoaded = false;
 
     int clampOrbOffset(int value) {
-        return std::clamp(value, -9, 40);
+        return std::clamp(value, 1 - ORB_WINDOW_DEFAULT, ORB_WINDOW_MAX - ORB_WINDOW_DEFAULT);
     }
 
     void loadOrbConfig() {
@@ -603,6 +630,7 @@ namespace {
         float closeDistanceSquared = 0.f;
         int touchSampleTick = -1;
         int closeSampleTick = -1;
+        int lastSampleTick = -1;
     };
 
     // everything a tick can change about a ghost, apart from its art and the nodes it owns
@@ -698,6 +726,32 @@ namespace {
         // the hitbox with room around it, for objects that do nothing unless they are touched
         bool isNearOnly;
         float minX, maxX, minY, maxY;
+        // its place in movingObjects, -1 when it stays where it is
+        int movingIndex;
+    };
+
+    // a move trigger that is running, or one the player reaches while the prediction looks ahead
+    struct GroupMotion {
+        int groupID;
+        double offsetX, offsetY;
+        // how much of it has been moved already
+        double doneX, doneY;
+        double duration;
+        // seconds it has been running in the first simulated tick, negative when it starts later
+        double elapsed;
+        EasingType easing;
+        double easingRate;
+        // how far the group still moves until a simulated tick
+        std::vector<std::pair<double, double>> shifts;
+    };
+
+    // an object of a moving group. a simulation puts it where it will be in the tick it looks at
+    struct MovingObject {
+        GameObject* gameObject;
+        double startX, startY;
+        std::vector<int> motions;
+        int placedTick;
+        double shiftX, shiftY;
     };
 
     struct HoldStats {
@@ -782,7 +836,9 @@ namespace {
         float tickLengthSeconds = TICK_DURATION;
         int tickOutlierStreak = 0;
         int ticksSinceInput = 999;
-        int rapidInputTicks = 0;
+        // the ticks between the last clicks, newest first
+        int clickGaps[SPAM_GAP_COUNT] = { 999, 999, 999 };
+        bool isSpamming = false;
 
         bool smartEnabled = true;
         double budgetMilliseconds = 6.0;
@@ -807,7 +863,7 @@ namespace {
         bool autoReleaseEnabled = false;
         int autoReleaseWindowTicks = 6;
         bool wasAutoReleased = false;
-        int spamGapTicks = 16;
+        int spamGapTicks = SPAM_GAP_TICKS;
         bool waveMarginEnabled = true;
         bool waveVersion46Mode = false;
         bool orbAlignEnabled = true;
@@ -832,7 +888,7 @@ namespace {
         int lateCrashTicks = 90;
         bool predictMovingObjects = false;
         bool shipBufferEnabled = false;
-        int shipSpamGapTicks = 6;
+        int shipSpamGapTicks = SHIP_SPAM_GAP_TICKS;
         int shipMaxDelayTicks = 2;
 
         bool performanceLogEnabled = false;
@@ -865,7 +921,7 @@ namespace {
         bool learningEnabled = true;
         bool fullSimulationState = true;
 
-        int orbWindowTicks = 10;
+        int orbWindowTicks = ORB_WINDOW_DEFAULT;
         int simulationTick = 0;
         int firstOrbTouchTick = -1;
         int orbUseTick = -1;
@@ -876,6 +932,10 @@ namespace {
         // when the simulated press really fired an orb while still in the air, -1 if it did not
         int pressOrbFiredTick = -1;
         bool hasLandedSincePress = false;
+        // when the simulated press made the ghost jump, -1 if it did not
+        int pressJumpTick = -1;
+        // a press in the air that jumps on landing if the button stays down, and when
+        int heldJumpTick = -1;
         // the orb a press played right away would fire if the button stayed down, and when
         RingObject* heldOrbObject = nullptr;
         int heldOrbTick = -1;
@@ -886,7 +946,12 @@ namespace {
         int inputTickIndex = 0;
         std::vector<ProbeOrb> probeOrbCandidates;
         bool isProbing = false;
-        int lastOrbDelayTicks = 0;
+        // the rings a ghost touched in the current tick, only while the next clicks are planned
+        bool isPlanning = false;
+        std::vector<RingObject*> plannedRings;
+        // where the plan can click from: every tick on a ring, one list per orb it looks ahead
+        std::deque<IdleTick> planTicks[PLAN_DEPTH + 1];
+        int planRunCount = 0;
         bool driftCheckEnabled = false;
         std::vector<CCPoint>* recordedPath = nullptr;
         CCDrawNode* pathDrawNode = nullptr;
@@ -910,6 +975,13 @@ namespace {
         // set when a ghost got into something that cannot be saved. the ticks before it still count
         bool isIdleClosed = false;
         std::unordered_map<GameObjectList*, std::vector<SectionObject>> sectionObjects;
+        std::vector<GroupMotion> motions;
+        std::vector<MovingObject> movingObjects;
+        std::unordered_map<GameObject*, int> movingObjectIndexes;
+        bool areMotionsKnown = false;
+        // the move triggers of the level that start by themselves, from left to right
+        std::vector<EffectGameObject*> moveTriggers;
+        PlayLayer* moveTriggersOwner = nullptr;
     } state;
 
     HoldStats tapHoldHistory, robotHoldHistory, waveHoldHistory, waveGapHistory;
@@ -1331,11 +1403,9 @@ namespace {
         return style == UiStyle::Glass || style == UiStyle::Frosted;
     }
 
-    // every surface that asks for the translucent glass alphas asks this instead. the shaders are
-    // built one tick after the panel first asks for them, and until they exist a translucent fill
-    // would let the sharp scene behind the panel show straight through - which is what made glass
-    // mode look broken until it was switched to classic and back. the classic alphas are opaque,
-    // so the panel is simply solid for that one frame and then becomes glass
+    // every surface that asks for the translucent glass alphas asks this instead. glass needs its
+    // shaders and a blurred picture of the scene behind the panel. until both are there a translucent
+    // fill would let the sharp scene show straight through, so the surfaces stay classic and solid
     bool glassIsLive();
 
     // the panel and the font can be scaled between these two bounds
@@ -1588,6 +1658,7 @@ namespace {
             { "timing", "ajuste", "căn giờ", "тайминг" },
             { "orb {} +{}t ({:g}f) -> {}t", "orbe: {} +{}t ({:g}f) -> {}t", "quả cầu: {} +{}t ({:g}f) -> {}t", "сфера: {} +{}t ({:g}f) -> {}t" },
             { "orb hold: the click stays down for the orb {}t ahead", "orbe: el clic se mantiene hasta el orbe, a {}t", "quả cầu: giữ cú nhấn tới quả cầu, còn {}t", "сфера: нажатие держится до сферы, ещё {}t" },
+            { "jump hold: the click stays down for the landing {}t ahead", "salto: el clic se mantiene hasta el aterrizaje, a {}t", "nhảy: giữ cú nhấn tới lúc chạm đất, còn {}t", "прыжок: нажатие держится до приземления, ещё {}т" },
             { "orb click kept: +{}t would have skipped the orb", "clic de orbe conservado: +{}t se habría saltado el orbe", "giữ nguyên cú nhấn: +{}t sẽ trượt quả cầu", "нажатие сохранено: +{}t пропустило бы сферу" },
             { "no save: {}{} dies in {}t (max {}t, best +{}t -> {}t of {})", "sin salvar: {}{} muere en {}t (máx {}t, mejor +{}t -> {}t de {})", "không cứu được: {}{} chết sau {}t (tối đa {}t, tốt nhất +{}t -> {}t trên {})", "не спасено: {}{}, гибель через {}t (макс {}t, лучшее +{}t -> {}t из {})" },
             { "saved {}{} +{}t ({:g}f)  {}->{}  [max {}]{}", "salvado: {}{} +{}t ({:g}f)  {}->{}  [máx {}]{}", "đã cứu: {}{} +{}t ({:g}f)  {}->{}  [tối đa {}]{}", "спасено: {}{} +{}t ({:g}f)  {}->{}  [макс {}]{}" },
@@ -4125,7 +4196,8 @@ finally {
         return ghostPlayer && ghostPlayer == state.ghostPlayer2 ? 1 : 0;
     }
 
-    void resetPending() {
+    // forgets the clicks that are still waiting, but not how fast they came
+    void dropQueuedInputs() {
         state.queuedInputs.clear();
         state.inputShiftTicks = 0;
         state.waveNextShiftTicks = 0;
@@ -4134,9 +4206,18 @@ finally {
         state.orbPressDeliveredTick = -1;
         state.isHoldingForOrb = false;
         state.orbAlignedHoldTicks = -1;
-        state.rapidInputTicks = 0;
-        state.ticksSinceInput = 999;
         state.retapTick = -1;
+    }
+
+    void forgetClickSpeed() {
+        std::fill(state.clickGaps, state.clickGaps + SPAM_GAP_COUNT, 999);
+        state.isSpamming = false;
+    }
+
+    void resetPending() {
+        dropQueuedInputs();
+        forgetClickSpeed();
+        state.ticksSinceInput = 999;
     }
 
     // tuning that came in through the config import. readSettings runs on every level entry, so
@@ -4148,11 +4229,16 @@ finally {
         };
         load("tuning-ground-horizon", state.groundHorizonTicks, 48, 240);
         load("tuning-wave-horizon", state.waveHorizonTicks, 20, 160);
-        load("tuning-spam-gap", state.spamGapTicks, 4, 40);
+        // configs saved the old limits of 16 and 6, which real spamming never reached
+        if (mod->getSavedValue<int>("tuning-spam-gap", 0) != 16) {
+            load("tuning-spam-gap", state.spamGapTicks, 4, 60);
+        }
         load("tuning-auto-release-window", state.autoReleaseWindowTicks, 1, 32);
-        load("tuning-orb-window", state.orbWindowTicks, 1, 64);
+        load("tuning-orb-window", state.orbWindowTicks, 1, ORB_WINDOW_MAX);
         load("tuning-ship-max-delay", state.shipMaxDelayTicks, 0, 16);
-        load("tuning-ship-spam-gap", state.shipSpamGapTicks, 2, 40);
+        if (mod->getSavedValue<int>("tuning-ship-spam-gap", 0) != 6) {
+            load("tuning-ship-spam-gap", state.shipSpamGapTicks, 2, 60);
+        }
     }
 
     void saveImportedTuning() {
@@ -4181,7 +4267,7 @@ finally {
         state.autoReleaseEnabled = false;
         state.autoReleaseWindowTicks = 6;
         state.driftCheckEnabled = false;
-        state.spamGapTicks = 16;
+        state.spamGapTicks = SPAM_GAP_TICKS;
         state.orbAlignEnabled = true;
         state.orbTimingEnabled = true;
         state.orbAlignToGround = false;
@@ -4207,13 +4293,13 @@ finally {
         state.lowLatencyMode = false;
         state.predictMovingObjects = false;
         state.shipMaxDelayTicks = 4;
-        state.shipSpamGapTicks = 6;
+        state.shipSpamGapTicks = SHIP_SPAM_GAP_TICKS;
         state.clickBetweenFramesSync = true;
         state.robotAutoReleaseEnabled = false;
         state.autoNormalRunsEnabled = false;
         state.waveVersion46Mode = false;
         state.waveMarginEnabled = true;
-        state.orbWindowTicks = 10;
+        state.orbWindowTicks = ORB_WINDOW_DEFAULT;
         state.performanceMode = false;
         state.userBudgetMilliseconds = 8.0;
         state.wasAutoReleased = false;
@@ -5478,10 +5564,6 @@ finally {
         bool g_wantsBackdrop = false; // a backdrop was asked for and is still missing
         CCNode* g_backdropHidden = nullptr; // the node the waiting request has to hide while it grabs
         CCRenderTexture* g_backdrop = nullptr; // retained, blurred backdrop
-        // what the deck on screen was built with. the glass surfaces only smooth into the
-        // frosted look once a backdrop exists, so the deck is rebuilt on the tick one arrives
-        bool g_paintedGlass = false;
-        bool g_paintedBackdrop = false;
 
         char const* const BLUR_VERTEX =
             "attribute vec4 a_position;\n"
@@ -5623,6 +5705,7 @@ finally {
         }
 
         bool ensurePrograms();
+        void captureBackdrop(CCNode* hidden);
 
         // compiling a program is only ever done from a main thread tick (see requestPrograms):
         // drawing asks this, so a build that happens mid-layout can never compile anything
@@ -5648,7 +5731,11 @@ finally {
             g_programsRequested = true;
             Loader::get()->queueInMainThread([] {
                 g_programsRequested = false;
-                ensurePrograms();
+                // whoever is waiting for a backdrop gets it right here, not on a later retry
+                if (ensurePrograms() && g_wantsBackdrop) {
+                    g_wantsBackdrop = false;
+                    captureBackdrop(g_backdropHidden);
+                }
             });
         }
 
@@ -5773,19 +5860,6 @@ finally {
             return g_backdrop != nullptr;
         }
 
-        // the deck remembers what its surfaces were built with (see buildDeck)
-        void notePainted(bool glassPainted, bool backdropPainted) {
-            g_paintedGlass = glassPainted;
-            g_paintedBackdrop = backdropPainted;
-        }
-
-        // true when the deck on screen asked for the frosted surfaces and a backdrop has
-        // arrived since. before this, the deck was only rebuilt when the shaders arrived:
-        // a render texture that failed to allocate on the open frame left it flat for good
-        bool surfaceNeedsRebuild() {
-            return getUIGlass() && programsReady() && g_paintedGlass && !g_paintedBackdrop && g_backdrop;
-        }
-
         // ask for a backdrop on the next main thread tick: grabbing one mid-callback visits the
         // whole scene, so it is done from a tick of its own and never from inside a layout.
         // The programs are asked for with retryNow: they are what the backdrop was short of.
@@ -5815,8 +5889,6 @@ finally {
             g_programsRequested = false;
             g_wantsBackdrop = false;
             g_backdropHidden = nullptr;
-            g_paintedGlass = false;
-            g_paintedBackdrop = false;
             keepBackdrop(nullptr);
         }
 
@@ -6077,7 +6149,7 @@ finally {
     }
 
     bool glassIsLive() {
-        return getUIGlass() && glass::programsReady();
+        return getUIGlass() && glass::ready();
     }
 
     // every translucent surface goes through here: glass when the style is on and its shaders are live,
@@ -6102,7 +6174,7 @@ finally {
         // (the deck is built on the first scene of a launch) used to be able to take the whole game
         // down on ios, and the flat style is drawn until a main thread tick has built them instead,
         // see glass::requestPrograms
-        if (!getUIGlass() || !glass::programsReady()) {
+        if (!glassIsLive()) {
             drawFlat();
             return;
         }
@@ -7450,6 +7522,7 @@ finally {
         void cancelStageKeyCapture();
         void applyStageKey(Keybind const& keybind, bool clear);
         void tickRefresh(float dt);
+        void stepRepeatTick(float dt);
         void popupTick(float dt);
         void refreshLauncher();
         void releaseForwardedLauncherPress();
@@ -7570,6 +7643,8 @@ finally {
         int m_editingRow = -1;
         bool m_suppressTickInput = false;
         bool m_draggingSlider = false;
+        // a held - or + button has already stepped, so letting go does not step again
+        bool m_hasStepRepeated = false;
         int m_sliderRow = -1;
         CCLabelBMFont* m_customAddLabel = nullptr;
         CCLabelBMFont* m_customRemoveLabel = nullptr;
@@ -7692,7 +7767,6 @@ finally {
         float m_launcherScale = 1.f;
         bool m_isOpen = false;
         bool m_glassSurfacePainted = false; // the deck on screen has the glass alphas
-        bool m_glassBackdropPainted = false; // a backdrop existed when the deck was built
         float m_backdropRetryTimer = 0.f;
         bool m_popupHidden = false;
         CCSize m_lastLayoutWinSize = CCSize(0.f, 0.f);
@@ -8006,11 +8080,9 @@ finally {
         }
         m_shell = makeDrawNode();
         m_deck->addChild(m_shell, 1);
-        // the translucent glass alphas need a backdrop behind them, or the sharp scene shows
-        // straight through the panel. so the shell is frosted as soon as the shaders exist and
-        // the backdrop is there or on its way; it only stays with the solid alphas when the
-        // backdrop really cannot be had (see glass::surfaceNeedsRebuild for the rebuild)
-        bool const frostedShell = getUIGlass() && glass::programsReady();
+        // the translucent glass alphas need the blurred backdrop, or the sharp scene shows straight
+        // through the panel. without it the shell is solid, and the deck is rebuilt once it is there
+        bool const frostedShell = glassIsLive();
         if (frostedShell) {
             // the glass itself is bright, this keeps the text on it readable
             drawCurvedRectFlat(m_shell, deckRect, DECK_RADIUS, color4(0, 0, 0, 72), none, 0.f);
@@ -8074,7 +8146,6 @@ finally {
                 1.f
             );
         }
-        glass::notePainted(frostedShell, glass::hasBackdrop());
 
         if (snowThemeActive()) {
             // over the cards and under every label and icon, which start at 3
@@ -8771,11 +8842,9 @@ finally {
 
         applyTab();
         buildTutorialLayer();
-        // recorded here, not by the caller: every surface above chose its alphas from this.
-        // the backdrop is part of it, because surfaces that asked for glass still draw flat
-        // until one exists, and the tick rebuilds the deck when one arrives
+        // recorded here, not by the caller: every surface above chose its alphas from this, and the
+        // deck is rebuilt when it changes
         m_glassSurfacePainted = glassIsLive();
-        m_glassBackdropPainted = glass::hasBackdrop();
     }
 
     void AfterflowOverlay::rebuildDeck() {
@@ -10194,7 +10263,7 @@ finally {
                 if (m_orbValueLabels[index]) {
                     // show the window actually used for this orb kind: the global orb
                     // window plus this tile's offset, not the offset alone
-                    int const effectiveWindow = std::clamp(state.orbWindowTicks + offset, 1, 64);
+                    int const effectiveWindow = std::clamp(state.orbWindowTicks + offset, 1, ORB_WINDOW_MAX);
                     m_orbValueLabels[index]->setString(uiText(fmt::format("{}t", effectiveWindow).c_str()).c_str());
                     m_orbValueLabels[index]->setColor(!enabled ? faintTextColor() : offset != 0 ? onSurfaceStrong() : softTextColor());
                 }
@@ -10248,6 +10317,16 @@ finally {
         if (m_isOpen) {
             refresh();
         }
+    }
+
+    void AfterflowOverlay::stepRepeatTick(float) {
+        // sliding off the button, letting go and closing the panel all end up here
+        if (!m_isOpen || !m_panelTouch || (m_pressedTarget != HitTarget::OrbWindow && m_pressedTarget != HitTarget::ModeTick)) {
+            unschedule(schedule_selector(AfterflowOverlay::stepRepeatTick));
+            return;
+        }
+        m_hasStepRepeated = true;
+        performTarget(m_pressedTarget);
     }
 
     bool AfterflowOverlay::isPopupOnScene() {
@@ -10305,9 +10384,18 @@ finally {
         }
         pauseForPanel();
         layout();
-        // the first open of a launch has no backdrop yet and no shaders either, so it is asked for
-        // and built on a tick; every open after that grabs it here and the panel is glass at once
+        // the shaders are normally there by now (see popupTick), so the backdrop is grabbed here. if
+        // they are not, both arrive on the next tick and the panel is solid until then
         glass::captureBackdropWhenReady(this);
+        // the deck was built before there was a backdrop: swap it now, before the first frame of the
+        // open panel is drawn
+        if (glassIsLive() != m_glassSurfacePainted) {
+            rebuildDeck();
+        }
+        else if (m_tabBar) {
+            // drawn above, maybe before there was a backdrop
+            drawTabIndicator();
+        }
         refresh();
         schedule(schedule_selector(AfterflowOverlay::tickRefresh), 0.2f);
         schedule(schedule_selector(AfterflowOverlay::animTick));
@@ -10463,9 +10551,16 @@ finally {
         // programs/backdrop and let them rebuild instead of stuttering on dead handles
         if (dt > 1.f) {
             glass::invalidateGlass();
-            m_glassSurfacePainted = false;
-            m_glassBackdropPainted = false;
             m_backdropRetryTimer = 0.f;
+            // an open panel is solid until the new backdrop is there
+            if (m_isOpen && m_glassSurfacePainted) {
+                rebuildDeck();
+                glass::captureBackdropWhenReady(this);
+            }
+        }
+        // the shaders are built before the panel is opened, so it is glass from its first frame
+        if (getUIGlass()) {
+            glass::requestPrograms();
         }
         // a window resize used to leave the deck and launcher at the old geometry
         // until the panel was reopened; relayout as soon as the size actually moves
@@ -10651,6 +10746,12 @@ finally {
                 m_tabDragY = deckPoint.y;
                 m_tabDragAnchorY = tabSlotCenterY(stageSlot);
                 m_tabDragStartTab = m_activeTab;
+            }
+
+            m_hasStepRepeated = false;
+            unschedule(schedule_selector(AfterflowOverlay::stepRepeatTick));
+            if (m_pressedTarget == HitTarget::OrbWindow || m_pressedTarget == HitTarget::ModeTick) {
+                schedule(schedule_selector(AfterflowOverlay::stepRepeatTick), 0.07f, kCCRepeatForever, 0.4f);
             }
 
             // the glass press squash made tile buttons look washed-out while held; the
@@ -11066,7 +11167,7 @@ finally {
             bool isSameTarget = released == target
                 && stageSlot == m_pressedStageSlot;
             restorePressed();
-            if (isSameTarget) {
+            if (isSameTarget && !m_hasStepRepeated) {
                 performTarget(target);
             }
             return;
@@ -11718,22 +11819,15 @@ finally {
             // first tick of a launch can run before there is anything to link against) gets
             // its throttled retry from here as well
             glass::requestPrograms();
-            // the deck is drawn with the classic alphas until the shaders exist, so the surface
-            // that picked those is rebuilt the moment they arrive and the panel turns to glass
-            if (glassIsLive() && !m_glassSurfacePainted) {
-                glass::notePainted(m_glassSurfacePainted, m_glassBackdropPainted);
-                rebuildDeck();
-            }
-            // and a deck that was built before its backdrop was grabbed is rebuilt once the
-            // backdrop lands, so the first open of a launch ends up frosted without a reopen
-            else if (glass::surfaceNeedsRebuild()) {
-                glass::notePainted(m_glassSurfacePainted, m_glassBackdropPainted);
+            // the deck is solid until the shaders and the backdrop exist, and turns to glass on the
+            // tick they do
+            if (glassIsLive() != m_glassSurfacePainted) {
                 rebuildDeck();
             }
             // in a level the menu recapture below never runs, so a backdrop that was
             // still missing when the programs landed would wait until the next open;
             // grab it from here instead, throttled while captures keep failing
-            if (glassIsLive() && !glass::hasBackdrop()) {
+            if (glass::programsReady() && !glass::hasBackdrop()) {
                 m_backdropRetryTimer += dt;
                 if (m_backdropRetryTimer >= 0.5f) {
                     m_backdropRetryTimer = 0.f;
@@ -12537,7 +12631,7 @@ finally {
             ++applied;
         }
         if (jsonInt(text, "spamGapTicks", value)) {
-            state.spamGapTicks = std::clamp(value, 4, 40);
+            state.spamGapTicks = value == 16 ? SPAM_GAP_TICKS : std::clamp(value, 4, 60);
             ++applied;
         }
         if (jsonInt(text, "autoReleaseWindowTicks", value)) {
@@ -12545,7 +12639,7 @@ finally {
             ++applied;
         }
         if (jsonInt(text, "orbWindowTicks", value)) {
-            state.orbWindowTicks = std::clamp(value, 1, 64);
+            state.orbWindowTicks = std::clamp(value, 1, ORB_WINDOW_MAX);
             ++applied;
         }
         if (jsonInt(text, "shipMaxDelayTicks", value)) {
@@ -12553,7 +12647,7 @@ finally {
             ++applied;
         }
         if (jsonInt(text, "shipSpamGapTicks", value)) {
-            state.shipSpamGapTicks = std::clamp(value, 2, 40);
+            state.shipSpamGapTicks = value == 6 ? SHIP_SPAM_GAP_TICKS : std::clamp(value, 2, 60);
             ++applied;
         }
         if (jsonInt(text, "robotHoldTicks", value)) {
@@ -13141,7 +13235,7 @@ finally {
         state.ghostOwner = nullptr;
         state.isSimulating = false;
         state.isInjecting = false;
-        state.rapidInputTicks = 0;
+        forgetClickSpeed();
         state.wasAutoReleased = false;
         state.ghostLayerBaseIndex = 0;
         state.pathDrawNode = nullptr;
@@ -13407,6 +13501,7 @@ finally {
         state.idleTickCount = 0;
         state.isIdleClosed = false;
         state.sectionObjects.clear();
+        state.areMotionsKnown = false;
     }
 
     void sendButton(PlayLayer* gameLayer, bool isDown) {
@@ -13814,7 +13909,10 @@ finally {
         }
     }
 
+    void returnMovingObjects();
+
     void restoreObjects() {
+        returnMovingObjects();
         for (auto const& snapshot : state.objectSnapshots) {
             applyObjectSnapshot(snapshot);
         }
@@ -13899,12 +13997,7 @@ finally {
             && first.animationTriggered == second.animationTriggered;
     }
 
-    // adds the state of the ghosts and of everything they touched as the next tick of the idle run
-    void saveIdleTick(bool isSecondPlayer, int firstOrbTouchTick, int orbUseTick) {
-        if (state.idleTicks.size() <= static_cast<size_t>(state.idleTickCount)) {
-            state.idleTicks.emplace_back();
-        }
-        auto& idle = state.idleTicks[state.idleTickCount++];
+    void saveTick(IdleTick& idle, bool isSecondPlayer, int firstOrbTouchTick, int orbUseTick) {
         saveGhost(idle.ghosts[0], state.ghostPlayer1);
         if (isSecondPlayer) {
             saveGhost(idle.ghosts[1], state.ghostPlayer2);
@@ -13923,8 +14016,15 @@ finally {
         idle.isFirstOnGround = idle.isOnGround = idle.hasTouchedOrb = idle.hasUsedOrb = false;
     }
 
-    void loadIdleTick(int tick, bool isSecondPlayer) {
-        auto const& idle = state.idleTicks[tick];
+    // adds the state of the ghosts and of everything they touched as the next tick of the idle run
+    void saveIdleTick(bool isSecondPlayer, int firstOrbTouchTick, int orbUseTick) {
+        if (state.idleTicks.size() <= static_cast<size_t>(state.idleTickCount)) {
+            state.idleTicks.emplace_back();
+        }
+        saveTick(state.idleTicks[state.idleTickCount++], isSecondPlayer, firstOrbTouchTick, orbUseTick);
+    }
+
+    void loadTick(IdleTick const& idle, bool isSecondPlayer) {
         // back to how the level has its objects, then to how the idle run left them
         restoreObjects();
         loadGhost(state.ghostPlayer1, idle.ghosts[0]);
@@ -14040,6 +14140,199 @@ finally {
         ghostPlayer->updateRotation(deltaTime);
     }
 
+    // the same curves the game uses for its move triggers
+    double easedProgress(EasingType easing, double rate, double t) {
+        constexpr double PI = 3.14159265358979323846;
+        if (t <= 0.0) {
+            return 0.0;
+        }
+        if (t >= 1.0) {
+            return 1.0;
+        }
+        auto bounce = [](double time) {
+            if (time < 1.0 / 2.75) {
+                return 7.5625 * time * time;
+            }
+            if (time < 2.0 / 2.75) {
+                time -= 1.5 / 2.75;
+                return 7.5625 * time * time + 0.75;
+            }
+            if (time < 2.5 / 2.75) {
+                time -= 2.25 / 2.75;
+                return 7.5625 * time * time + 0.9375;
+            }
+            time -= 2.625 / 2.75;
+            return 7.5625 * time * time + 0.984375;
+        };
+        double const period = rate > 0.0 ? rate : 0.3;
+        double const wave = 2.0 * PI / period;
+        constexpr double OVERSHOOT = 1.70158;
+        switch (easing) {
+            case EasingType::EaseInOut: return t < 0.5 ? 0.5 * std::pow(t * 2.0, rate) : 1.0 - 0.5 * std::pow(2.0 - t * 2.0, rate);
+            case EasingType::EaseIn: return std::pow(t, rate);
+            case EasingType::EaseOut: return std::pow(t, 1.0 / std::max(rate, 0.01));
+            case EasingType::ElasticInOut: {
+                double const time = t * 2.0 - 1.0;
+                double const swing = std::sin((time - period / 4.0) * wave) * 0.5;
+                return time < 0.0 ? -std::pow(2.0, 10.0 * time) * swing : std::pow(2.0, -10.0 * time) * swing + 1.0;
+            }
+            case EasingType::ElasticIn: return -std::pow(2.0, 10.0 * (t - 1.0)) * std::sin((t - 1.0 - period / 4.0) * wave);
+            case EasingType::ElasticOut: return std::pow(2.0, -10.0 * t) * std::sin((t - period / 4.0) * wave) + 1.0;
+            case EasingType::BounceInOut: return t < 0.5 ? (1.0 - bounce(1.0 - t * 2.0)) * 0.5 : bounce(t * 2.0 - 1.0) * 0.5 + 0.5;
+            case EasingType::BounceIn: return 1.0 - bounce(1.0 - t);
+            case EasingType::BounceOut: return bounce(t);
+            case EasingType::ExponentialInOut: return t < 0.5 ? 0.5 * std::pow(2.0, 10.0 * (t * 2.0 - 1.0)) : 0.5 * (2.0 - std::pow(2.0, -10.0 * (t * 2.0 - 1.0)));
+            case EasingType::ExponentialIn: return std::pow(2.0, 10.0 * (t - 1.0)) - 0.001;
+            case EasingType::ExponentialOut: return 1.0 - std::pow(2.0, -10.0 * t);
+            case EasingType::SineInOut: return 0.5 * (1.0 - std::cos(PI * t));
+            case EasingType::SineIn: return 1.0 - std::cos(t * PI * 0.5);
+            case EasingType::SineOut: return std::sin(t * PI * 0.5);
+            case EasingType::BackInOut: {
+                constexpr double WIDE = OVERSHOOT * 1.525;
+                double const time = t * 2.0;
+                return time < 1.0 ? time * time * ((WIDE + 1.0) * time - WIDE) * 0.5
+                    : (time - 2.0) * (time - 2.0) * ((WIDE + 1.0) * (time - 2.0) + WIDE) * 0.5 + 1.0;
+            }
+            case EasingType::BackIn: return t * t * ((OVERSHOOT + 1.0) * t - OVERSHOOT);
+            case EasingType::BackOut: return (t - 1.0) * (t - 1.0) * ((OVERSHOOT + 1.0) * (t - 1.0) + OVERSHOOT) + 1.0;
+            default: return t;
+        }
+    }
+
+    // once per level: walking through every object takes too long for a click
+    void findMoveTriggers(PlayLayer* gameLayer) {
+        state.moveTriggers.clear();
+        state.moveTriggersOwner = gameLayer;
+        auto* objects = gameLayer ? gameLayer->m_objects : nullptr;
+        for (unsigned index = 0; objects && index < objects->count(); ++index) {
+            auto* gameObject = static_cast<GameObject*>(objects->objectAtIndex(index));
+            if (!gameObject || gameObject->m_objectID != MOVE_TRIGGER_ID) {
+                continue;
+            }
+            auto* trigger = typeinfo_cast<EffectGameObject*>(gameObject);
+            // moves towards a target or along with the player depend on more than time
+            if (trigger && !trigger->m_isTouchTriggered && !trigger->m_isSpawnTriggered && !trigger->m_useMoveTarget
+                && !trigger->m_lockToPlayerX && !trigger->m_lockToPlayerY && !trigger->m_lockToCameraX && !trigger->m_lockToCameraY) {
+                state.moveTriggers.push_back(trigger);
+            }
+        }
+        std::ranges::stable_sort(state.moveTriggers, {}, [](EffectGameObject* trigger) { return trigger->m_positionX; });
+    }
+
+    // what is moving around the player from here on
+    void findMotions(PlayLayer* gameLayer, PlayerObject* player1) {
+        state.areMotionsKnown = true;
+        state.motions.clear();
+        state.movingObjects.clear();
+        state.movingObjectIndexes.clear();
+        if (!state.smartEnabled || !gameLayer || !gameLayer->m_effectManager || !player1) {
+            return;
+        }
+        double const secondsPerTick = 1.0 / (240.0 * std::max(stepScale(), 0.01f));
+#if defined(GEODE_IS_IOS)
+        auto const& commands = gameLayer->m_effectManager->m_unkVector560;
+#else
+        auto const& commands = gameLayer->m_effectManager->m_groupCommandVector;
+#endif
+        for (auto const& command : commands) {
+            if (command.m_commandType != 0 || command.m_finished || command.m_disabled || command.m_targetGroupID <= 0
+                || command.m_lockToPlayerX || command.m_lockToPlayerY || command.m_lockToCameraX || command.m_lockToCameraY) {
+                continue;
+            }
+            // the time in the command is one step ahead of the move
+            state.motions.push_back({ command.m_targetGroupID, command.m_moveOffset.x, command.m_moveOffset.y, command.m_currentXOffset, command.m_currentYOffset,
+                command.m_duration, command.m_deltaTime - secondsPerTick, command.m_easingType, command.m_easingRate, {} });
+        }
+        double const step = state.tickDeltaX;
+        if (step > 0.01 && !player1->m_isSideways && state.moveTriggersOwner == gameLayer) {
+            double const positionX = player1->getPositionX();
+            double const lastX = positionX + step * MOTION_LOOKAHEAD_TICKS;
+            auto trigger = std::ranges::upper_bound(state.moveTriggers, positionX, {}, [](EffectGameObject* object) { return object->m_positionX; });
+            for (; trigger != state.moveTriggers.end() && (*trigger)->m_positionX <= lastX; ++trigger) {
+                auto const* object = *trigger;
+                if (object->m_isGroupDisabled || object->m_targetGroupID <= 0) {
+                    continue;
+                }
+                double const startTick = std::ceil((object->m_positionX - positionX) / step - 0.001);
+                state.motions.push_back({ object->m_targetGroupID, object->m_moveOffset.x, object->m_moveOffset.y, 0.0, 0.0,
+                    object->m_duration, -startTick * secondsPerTick, object->m_easingType, object->m_easingRate, {} });
+            }
+        }
+    }
+
+    std::pair<double, double> motionShift(GroupMotion& motion, int tick) {
+        double const secondsPerTick = 1.0 / (240.0 * std::max(stepScale(), 0.01f));
+        while (motion.shifts.size() <= static_cast<size_t>(tick)) {
+            double const elapsed = motion.elapsed + static_cast<double>(motion.shifts.size() + MOTION_TICK_OFFSET) * secondsPerTick;
+            double const progress = motion.duration > 0.0 ? easedProgress(motion.easing, motion.easingRate, elapsed / motion.duration) : (elapsed > 1e-6 ? 1.0 : 0.0);
+            motion.shifts.emplace_back(motion.offsetX * progress - motion.doneX, motion.offsetY * progress - motion.doneY);
+        }
+        return motion.shifts[tick];
+    }
+
+    // -1 when none of the object's groups moves
+    int movingIndexOf(GameObject* gameObject) {
+        if (state.motions.empty() || !gameObject->m_groups || gameObject->m_groupCount <= 0) {
+            return -1;
+        }
+        std::vector<int> motions;
+        for (int index = 0; index < static_cast<int>(state.motions.size()); ++index) {
+            int const count = std::min<int>(gameObject->m_groupCount, static_cast<int>(gameObject->m_groups->size()));
+            for (int group = 0; group < count; ++group) {
+                if ((*gameObject->m_groups)[group] == state.motions[index].groupID) {
+                    motions.push_back(index);
+                    break;
+                }
+            }
+        }
+        if (motions.empty()) {
+            return -1;
+        }
+        auto const [entry, isNew] = state.movingObjectIndexes.try_emplace(gameObject, static_cast<int>(state.movingObjects.size()));
+        if (isNew) {
+            state.movingObjects.push_back({ gameObject, gameObject->m_positionX, gameObject->m_positionY, std::move(motions), -1, 0.0, 0.0 });
+        }
+        return entry->second;
+    }
+
+    void putMovingObject(MovingObject& object, double shiftX, double shiftY) {
+        object.gameObject->m_positionX = object.startX + shiftX;
+        object.gameObject->m_positionY = object.startY + shiftY;
+        object.gameObject->m_isObjectRectDirty = true;
+        object.gameObject->m_isOrientedBoxDirty = true;
+    }
+
+    // to where the object is in this simulated tick
+    void placeMovingObject(MovingObject& object, int tick) {
+        if (object.placedTick == tick) {
+            return;
+        }
+        double shiftX = 0.0;
+        double shiftY = 0.0;
+        for (int const index : object.motions) {
+            auto const [x, y] = motionShift(state.motions[index], tick);
+            shiftX += x;
+            shiftY += y;
+        }
+        if (object.placedTick < 0 ? shiftX != 0.0 || shiftY != 0.0 : shiftX != object.shiftX || shiftY != object.shiftY) {
+            putMovingObject(object, shiftX, shiftY);
+        }
+        object.placedTick = tick;
+        object.shiftX = shiftX;
+        object.shiftY = shiftY;
+    }
+
+    // back to where they really are, after every simulation
+    void returnMovingObjects() {
+        for (auto& object : state.movingObjects) {
+            if (object.placedTick >= 0 && (object.shiftX != 0.0 || object.shiftY != 0.0)) {
+                putMovingObject(object, 0.0, 0.0);
+            }
+            object.placedTick = -1;
+            object.shiftX = object.shiftY = 0.0;
+        }
+    }
+
     // the objects of a section that can matter to a ghost, in their order
     std::vector<SectionObject> const& objectsOfSection(GameObjectList* gameObjects, int gameObjectCount) {
         auto const [section, isNew] = state.sectionObjects.try_emplace(gameObjects);
@@ -14056,6 +14349,7 @@ finally {
             auto const objectType = static_cast<unsigned>(gameObject->m_objectType);
             SectionObject object {};
             object.gameObject = gameObject;
+            object.movingIndex = -1;
             object.typeMask = objectType < 64 ? (1ull << objectType) : 0;
             if (!(object.typeMask & keptTypesMask)) {
                 if (!state.smartEnabled) {
@@ -14067,6 +14361,7 @@ finally {
                     continue;
                 }
             }
+            object.movingIndex = movingIndexOf(gameObject);
             object.isNearOnly = (object.typeMask & NEAR_OBJECT_TYPES) != 0;
             if (object.isNearOnly) {
                 auto const& rectangle = gameObject->getObjectRect();
@@ -14147,6 +14442,12 @@ finally {
         if (state.hasGhostTeleported) {
             return TickEnd::Stopped;
         }
+        // the game does this after the clicks of every tick: rings the player has left are forgotten.
+        // without it a click still fired a ring in here that the real player had already passed
+        state.ghostPlayer1->resetTouchedRings(false);
+        if (isSecondPlayer) {
+            state.ghostPlayer2->resetTouchedRings(false);
+        }
         float deltaTime = state.tickLengthSeconds;
         if (!(deltaTime > 0.001f && deltaTime < 2.0f)) {
             deltaTime = TICK_DURATION;
@@ -14199,7 +14500,7 @@ finally {
         int const orbUseTick = state.orbUseTick;
         int const inputTickIndex = state.inputTickIndex;
         state.inputTickIndex = std::numeric_limits<int>::max();
-        loadIdleTick(tick, isSecondPlayer);
+        loadTick(state.idleTicks[tick], isSecondPlayer);
         state.isHeld1 = state.isHeld2 = state.hasAppliedInput;
 
         bool isInTime = true;
@@ -14249,6 +14550,31 @@ finally {
         }
     }
 
+    // restore + flag clear must run on every exit path: an interrupted sim that
+    // leaves isSimulating set suppresses real input/death hooks (apparent freeze)
+    struct SimGuard {
+        ~SimGuard() {
+            restoreObjects();
+            if (state.ghostPlayer1) {
+                state.ghostPlayer1->stopAllActions();
+            }
+            if (state.ghostPlayer2) {
+                state.ghostPlayer2->stopAllActions();
+            }
+            // sim ticks can re-show art (mode toggles during the sim);
+            // leave both ghosts' art hidden at their final positions
+            hideGhostArt(state.ghostPlayer1);
+            hideGhostArt(state.ghostPlayer2);
+            // effect nodes spawned into the ghost render layer during
+            // this sim (toggles, dash containers, trails) never schedule
+            // or self-clean there: sweep them out every sim instead of
+            // letting the backlog grow until the periodic sweeps spend
+            // quadratic time on it (the long-session freeze)
+            sweepGhostLayer();
+            state.isSimulating = false;
+        }
+    };
+
     int simulate(PlayLayer* gameLayer, PlayerObject* player1, PlayerObject* player2, bool isDual, int delayTicks, bool isDown, int horizonTicks, int releaseAfterTicks,
         int stopAtTick, SimEnd* simulationEnd) {
         if (!simulationEnd) {
@@ -14267,6 +14593,7 @@ finally {
         state.pressOrbTick = -1;
         state.pressOrbFiredTick = -1;
         state.hasLandedSincePress = false;
+        state.pressJumpTick = -1;
         state.inputTickIndex = delayTicks;
         if (!gameLayer || !state.ghostPlayer1 || !player1) {
             *simulationEnd = SimEnd::StopSearch;
@@ -14277,31 +14604,11 @@ finally {
             return -1;
         }
         ++state.simulationRunCount;
+        if (!state.areMotionsKnown) {
+            findMotions(gameLayer, player1);
+        }
         state.isSimulating = true;
-        // restore + flag clear must run on every exit path: an interrupted sim that
-        // leaves isSimulating set suppresses real input/death hooks (apparent freeze)
-        struct SimGuard {
-            ~SimGuard() {
-                restoreObjects();
-                if (state.ghostPlayer1) {
-                    state.ghostPlayer1->stopAllActions();
-                }
-                if (state.ghostPlayer2) {
-                    state.ghostPlayer2->stopAllActions();
-                }
-                // sim ticks can re-show art (mode toggles during the sim);
-                // leave both ghosts' art hidden at their final positions
-                hideGhostArt(state.ghostPlayer1);
-                hideGhostArt(state.ghostPlayer2);
-                // effect nodes spawned into the ghost render layer during
-                // this sim (toggles, dash containers, trails) never schedule
-                // or self-clean there: sweep them out every sim instead of
-                // letting the backlog grow until the periodic sweeps spend
-                // quadratic time on it (the long-session freeze)
-                sweepGhostLayer();
-                state.isSimulating = false;
-            }
-        } simGuard;
+        SimGuard simGuard;
 
         bool isSecondPlayer = isDual && state.ghostPlayer2 && player2;
         state.hasRealRectangle = state.ignoreTouchingObjects;
@@ -14336,7 +14643,7 @@ finally {
             *simulationEnd = SimEnd::StopSearch;
             return 0;
         }
-        loadIdleTick(firstTick, isSecondPlayer);
+        loadTick(firstIdleTick, isSecondPlayer);
         state.isHeld1 = state.isHeld2 = state.hasAppliedInput;
 
         bool isWaveRun = player1->m_isDart || (isSecondPlayer && player2->m_isDart);
@@ -14381,7 +14688,7 @@ finally {
             if (isIdle && state.idleTicks[currentTick].end == TickEnd::Unknown) {
                 // the idle run could not be saved any further, so this one goes on by itself
                 isIdle = canTurnIdle = false;
-                loadIdleTick(currentTick, isSecondPlayer);
+                loadTick(state.idleTicks[currentTick], isSecondPlayer);
             }
 
             bool isFirstOnGround = false;
@@ -14559,6 +14866,13 @@ finally {
     // before that, so the release is held back until the orb has fired
     void holdPressUntilOrb() {
         if (state.heldOrbTick < 0) {
+            if (state.heldJumpTick > 0) {
+                // the same for a jump: a tap that ends before the landing would do nothing
+                state.orbHoldFloorTicks = state.heldJumpTick + st(2);
+                state.orbPressDeliveredTick = currentTick;
+                state.isHoldingForOrb = true;
+                say("jump hold: the click stays down for the landing {}t ahead", state.heldJumpTick);
+            }
             return;
         }
         state.orbHoldFloorTicks = state.heldOrbTick + st(4);
@@ -14601,7 +14915,7 @@ finally {
     // the most an orb press that already fires its ring may be moved: the Orbs page window for the
     // ring's kind, never more than the active stage
     int orbDelayLimit(RingObject* ringObject, int stageDelayTicks) {
-        int const windowTicks = st(std::clamp(state.orbWindowTicks + orbWindowOffsetForRing(ringObject), 1, 64));
+        int const windowTicks = st(std::clamp(state.orbWindowTicks + orbWindowOffsetForRing(ringObject), 1, ORB_WINDOW_MAX));
         return std::min(windowTicks, stageDelayTicks);
     }
 
@@ -14632,16 +14946,193 @@ finally {
         return delayTicks;
     }
 
-    int alignOrb(PlayLayer* gameLayer, PlayerObject* player1, PlayerObject* player2, bool isDual, int horizonTicks, int releaseAfterTicks, int learnedDelay, int stageDelayTicks, int* landingTick, bool protectGroundedJump) {
-        int searchWindowTicks = st(std::clamp(state.orbWindowTicks, 1, 64));
-        // how far a press that already takes its ring may be moved, and how long a learned delay
-        // is trusted: the Orbs page window for the ring's kind, never more than the active stage.
-        // an early press that would miss its ring is not held to this: it waits for the ring as
-        // long as the stage allows, or a tap let go before the ring would do nothing at all
-        auto orbDelayLimitFor = [&](RingObject* ringObject) {
-            return orbDelayLimit(ringObject, stageDelayTicks);
+    // how far the plan got: orbs that can be reached after the click, and the tick it ended
+    struct OrbPlan {
+        int rings = 0;
+        int lifeTick = 0;
+        bool isFree = false;
+        // how long after the middle of the next orb the click on it still works
+        int roomTicks = -999;
+    };
+
+    bool isPlanOver() {
+        return ++state.planRunCount > PLAN_MAX_RUNS || clickMs() > state.budgetMilliseconds;
+    }
+
+    OrbPlan planNextOrbs(PlayLayer* gameLayer, bool isSecondPlayer, int depth, int tick, RingObject* lastRing);
+
+    // clicks from the loaded state on, right before this tick, and goes on to the orbs after it
+    OrbPlan planClick(PlayLayer* gameLayer, bool isSecondPlayer, int depth, int tick, RingObject* ringObject) {
+        // the path before this one may have ended in a crash
+        state.hasGhostDied = state.hasGhostHitPortal = state.hasGhostTeleported = false;
+        state.isHeld1 = state.isHeld2 = false;
+        pressGhost(state.ghostPlayer1, true, true);
+        if (isSecondPlayer) {
+            pressGhost(state.ghostPlayer2, true, true);
+        }
+        for (int const releaseTick = tick + st(PLAN_HOLD_TICKS); tick < releaseTick; ++tick) {
+            state.plannedRings.clear();
+            TickEnd const tickEnd = simulateTick(gameLayer, isSecondPlayer, tick);
+            if (tickEnd != TickEnd::Alive) {
+                return { tickEnd == TickEnd::Stopped ? depth + 1 : 0, tick, tickEnd == TickEnd::Stopped, st(PLAN_FREE_TICKS) };
+            }
+        }
+        if (state.ghostPlayer1->m_isDashing) {
+            // a dash is held for as long as the player likes, so where it goes on from is not known.
+            // it counts as a way on when holding it works for a while
+            for (int const lastTick = tick + st(ORB_PLAYABLE_TICKS); tick < lastTick && state.ghostPlayer1->m_isDashing; ++tick) {
+                state.plannedRings.clear();
+                if (simulateTick(gameLayer, isSecondPlayer, tick) == TickEnd::Died) {
+                    return { 0, tick, false };
+                }
+            }
+            return { depth + 1, tick, true, st(PLAN_FREE_TICKS) };
+        }
+        pressGhost(state.ghostPlayer1, false);
+        if (isSecondPlayer) {
+            pressGhost(state.ghostPlayer2, false);
+        }
+        return planNextOrbs(gameLayer, isSecondPlayer, depth, tick, ringObject);
+    }
+
+    // plays on without a click until the next orb, then tries the moments on it from the middle
+    // outwards until one of them gets as far as the plan looks
+    OrbPlan planNextOrbs(PlayLayer* gameLayer, bool isSecondPlayer, int depth, int tick, RingObject* lastRing) {
+        // a dash holds on to its orb, which belongs to one ghost at a time
+        if (state.ghostPlayer1->m_isDashing) {
+            return { 0, tick, false };
+        }
+        auto& ticks = state.planTicks[depth];
+        int count = 0;
+        int middle = 0;
+        float middleDistance = 0.f;
+        int landedTicks = 0;
+        RingObject* nextRing = nullptr;
+        // two orbs in the same place are one: the same click takes both
+        auto isElsewhere = [](RingObject* ringObject, RingObject* other) {
+            return !other || std::abs(ringObject->getPositionX() - other->getPositionX()) > 10.f
+                || std::abs(ringObject->getPositionY() - other->getPositionY()) > 10.f;
         };
+        int const startTick = tick;
+        for (; tick < startTick + st(PLAN_FREE_TICKS); ++tick) {
+            state.plannedRings.clear();
+            TickEnd const tickEnd = simulateTick(gameLayer, isSecondPlayer, tick);
+            if (tickEnd == TickEnd::Stopped) {
+                return { depth + 1, tick, true, st(PLAN_FREE_TICKS) };
+            }
+            if (tickEnd == TickEnd::Died) {
+                break;
+            }
+            landedTicks = state.ghostPlayer1->m_isOnGround ? landedTicks + 1 : 0;
+            if (!nextRing && landedTicks >= st(PLAN_LANDED_TICKS)) {
+                return { depth + 1, tick, true, st(PLAN_FREE_TICKS) };
+            }
+            RingObject* touched = nullptr;
+            for (auto* ringObject : state.plannedRings) {
+                if (nextRing ? !isElsewhere(ringObject, nextRing) : isElsewhere(ringObject, lastRing)) {
+                    touched = ringObject;
+                    break;
+                }
+            }
+            if (!touched) {
+                if (nextRing) {
+                    break;
+                }
+                continue;
+            }
+            if (depth == 0) {
+                return { 1, tick, false };
+            }
+            // where the player passes the orb: that tick is the same for every path to it
+            float const distance = state.ghostPlayer1->m_isSideways
+                ? std::abs(state.ghostPlayer1->getPositionY() - touched->getPositionY())
+                : std::abs(state.ghostPlayer1->getPositionX() - touched->getPositionX());
+            if (!nextRing || distance < middleDistance) {
+                middle = count;
+                middleDistance = distance;
+            }
+            nextRing = touched;
+            if (ticks.size() <= static_cast<size_t>(count)) {
+                ticks.emplace_back();
+            }
+            saveTick(ticks[count], isSecondPlayer, -1, -1);
+            // the tick a click there would be made in
+            ticks[count++].orbUseTick = tick + 1;
+        }
+        if (!nextRing) {
+            bool const isFree = tick >= startTick + st(PLAN_FREE_TICKS);
+            return { isFree ? depth + 1 : 0, tick, isFree, st(PLAN_FREE_TICKS) };
+        }
+        // on the next orb the last moment that works is looked for, on the ones behind it any will do
+        std::vector<int> order;
+        if (depth == PLAN_DEPTH) {
+            for (int index = count - 1; index >= 0; --index) {
+                order.push_back(index);
+            }
+        }
+        else {
+            order.push_back(middle);
+            for (int offset = 1; offset < count; ++offset) {
+                for (int const index : { middle + offset, middle - offset }) {
+                    if (index >= 0 && index < count) {
+                        order.push_back(index);
+                    }
+                }
+            }
+        }
+        // how many ticks after passing the orb a moment is, negative before it. the player moves the
+        // same way each tick, whatever happens to their height
+        bool const isSideways = state.ghostPlayer1->m_isSideways;
+        auto wayAt = [&](int index) {
+            CCPoint const position = ticks[index].ghosts[0].nodePosition;
+            return isSideways ? position.y : position.x;
+        };
+        float const wayPerTick = count > 1 ? wayAt(1) - wayAt(0) : 0.f;
+        float const ringWay = isSideways ? nextRing->getPositionY() : nextRing->getPositionX();
+        auto roomAt = [&](int index) {
+            return std::abs(wayPerTick) > 0.01f ? static_cast<int>(std::lround((wayAt(index) - ringWay) / wayPerTick)) : index - middle;
+        };
+        OrbPlan best { 0, tick, false };
+        for (int const index : order) {
+            if (isPlanOver()) {
+                break;
+            }
+            loadTick(ticks[index], isSecondPlayer);
+            OrbPlan const plan = planClick(gameLayer, isSecondPlayer, depth - 1, ticks[index].orbUseTick, nextRing);
+            if (plan.rings + 1 > best.rings || (plan.rings + 1 == best.rings && plan.lifeTick > best.lifeTick)) {
+                best = { plan.rings + 1, plan.lifeTick, plan.isFree, roomAt(index) };
+            }
+            if (best.isFree || best.rings > depth) {
+                break;
+            }
+        }
+        return best;
+    }
+
+    // what a click in this tick leads to when the ones after it are made well
+    OrbPlan planOrbs(PlayLayer* gameLayer, PlayerObject* player1, PlayerObject* player2, bool isDual, int delayTicks, RingObject* ringObject, int depth = PLAN_DEPTH) {
+        bool const isSecondPlayer = isDual && state.ghostPlayer2 && player2;
+        state.isSimulating = true;
+        SimGuard simGuard;
+        if (!extendIdleRun(gameLayer, player1, player2, isSecondPlayer, delayTicks) || state.idleTickCount <= delayTicks) {
+            return {};
+        }
+        state.planRunCount = 0;
+        state.isPlanning = true;
+        int const inputTickIndex = state.inputTickIndex;
+        state.inputTickIndex = std::numeric_limits<int>::max();
+        loadTick(state.idleTicks[delayTicks], isSecondPlayer);
+        OrbPlan const plan = planClick(gameLayer, isSecondPlayer, depth, delayTicks, ringObject);
+        state.inputTickIndex = inputTickIndex;
+        state.isPlanning = false;
+        state.hasGhostDied = state.hasGhostHitPortal = state.hasGhostTeleported = false;
+        return plan;
+    }
+
+    int alignOrb(PlayLayer* gameLayer, PlayerObject* player1, PlayerObject* player2, bool isDual, int horizonTicks, int releaseAfterTicks, int stageDelayTicks, int* landingTick, bool protectGroundedJump) {
+        int searchWindowTicks = st(std::clamp(state.orbWindowTicks, 1, ORB_WINDOW_MAX));
         int foundTick = 0;
+        bool isPlanned = false;
         SimEnd simulationEnd;
         state.orbClickEnabled = false;
         state.wasOrbTiming = false;
@@ -14653,7 +15144,11 @@ finally {
         int currentResult = simulate(gameLayer, player1, player2, isDual, 0, true, horizonTicks, -1, horizonTicks, &simulationEnd);
         RingObject* currentRing = state.pressOrbRingObject;
         bool currentUsesOrb = currentRing != nullptr;
-        bool const isCurrentPressGood = currentUsesOrb && currentResult >= horizonTicks;
+        int const currentFireTick = state.pressOrbFiredTick;
+        if (!state.ghostPlayer1->m_isRobot && !player1->m_isOnGround && currentFireTick < 0 && state.pressJumpTick > 0 && state.pressJumpTick <= stageDelayTicks
+            && currentResult >= std::min(horizonTicks, state.pressJumpTick + st(ORB_PLAYABLE_TICKS))) {
+            state.heldJumpTick = state.pressJumpTick;
+        }
         // also for orbs that are off on the Orbs page: off means the click is not timed for them, a
         // search for a longer run must still not carry it past the orb
         if (state.pressOrbFiredTick >= 0 && state.pressOrbFiredTick <= stageDelayTicks) {
@@ -14662,33 +15157,10 @@ finally {
             state.isHeldOrbPlayable = currentResult >= std::min(horizonTicks, state.heldOrbTick + st(ORB_PLAYABLE_TICKS));
         }
 
-        if (!isCurrentPressGood && learnedDelay > 0 && learnedDelay <= stageDelayTicks) {
-            int learnedResult = simulate(gameLayer, player1, player2, isDual, learnedDelay, true, horizonTicks, -1, horizonTicks, &simulationEnd);
-            if (state.pressOrbRingObject && learnedResult >= horizonTicks
-                && orbRingEnabled(state.pressOrbRingObject)
-                && learnedDelay <= orbDelayLimitFor(state.pressOrbRingObject)) {
-                int touchTick = state.orbUseTick;
-                int holdTicks = touchTick >= learnedDelay ? (touchTick - learnedDelay) + st(4) : releaseAfterTicks;
-                int confirmResult = simulate(gameLayer, player1, player2, isDual, learnedDelay, true, horizonTicks, holdTicks, horizonTicks, &simulationEnd);
-                if (state.pressOrbRingObject && confirmResult >= horizonTicks
-                    && (!protectGroundedJump || state.simPressGrounded)) {
-                    RingObject* learnedRing = state.pressOrbRingObject;
-                    // at the edge of this orb the delay is looked up again below
-                    if (keepOffOrbEdge(gameLayer, player1, player2, isDual, learnedDelay, learnedRing) == learnedDelay) {
-                        *landingTick = confirmResult;
-                        state.intendedOrbObject = learnedRing;
-                        state.orbAlignedHoldTicks = holdTicks;
-                        state.orbClickEnabled = state.assumeOrbHits;
-                        return learnedDelay;
-                    }
-                }
-            }
-        }
-
         state.probeOrbCandidates.clear();
         state.isProbing = true;
         state.skipPressHandling = true;
-        int probeHorizonTicks = std::min(horizonTicks, std::max(searchWindowTicks + 2, st(44)));
+        int probeHorizonTicks = std::min(horizonTicks, std::max({ searchWindowTicks + 2, st(44), currentFireTick + st(64) }));
         simulate(gameLayer, player1, player2, isDual, 0, true, probeHorizonTicks, -1, probeHorizonTicks, &simulationEnd);
         state.skipPressHandling = false;
         state.isProbing = false;
@@ -14734,50 +15206,184 @@ finally {
         }
 
         if (currentUsesOrb && currentResult < horizonTicks && state.orbTimingEnabled && orbRingEnabled(currentRing)) {
-            int closeTick = 0;
-            for (auto const& timingProbe : state.probeOrbCandidates) {
-                if (timingProbe.ringObject == currentRing) {
-                    closeTick = timingProbe.closeSampleTick;
-                    break;
-                }
-            }
-            int timingLow = std::max(1, closeTick - 1);
-            int timingHigh = std::min(closeTick + st(4), orbDelayLimitFor(currentRing));
-            int timingBestResult = -1;
-            // the delays around the closest point come first. when the window ends before that point,
-            // or none of them helps, the shorter ones are still worth trying
+            int const fireTick = std::max(currentFireTick, 0);
+            bool const isEarlyClick = fireTick > 0;
             std::vector<int> timingDelays;
-            for (int timingDelay = timingLow; timingDelay <= timingHigh; ++timingDelay) {
-                timingDelays.push_back(timingDelay);
+            int closeTick = -1;
+            if (isEarlyClick) {
+                // a click before the ring has no timing of its own yet, and at the first touch a ring
+                // fires at its very edge. the middle works out most often, so the moments closest to
+                // it come first: a rough look, then the ones in between. they do not depend on when
+                // the click came, so clicking a little earlier or later ends the same
+                for (auto const& timingProbe : state.probeOrbCandidates) {
+                    if (timingProbe.ringObject == currentRing) {
+                        closeTick = timingProbe.closeSampleTick;
+                        break;
+                    }
+                }
+                closeTick = std::max(closeTick, fireTick);
+                int const reach = closeTick - fireTick + st(4);
+                int const step = std::max(2, st(4));
+                for (bool const isRough : { true, false }) {
+                    for (int offset = 0; offset <= reach; ++offset) {
+                        if ((offset % step == 0) != isRough) {
+                            continue;
+                        }
+                        for (int const timingDelay : { closeTick + offset, closeTick - offset }) {
+                            if (timingDelay > fireTick && timingDelay <= stageDelayTicks && (offset > 0 || timingDelays.empty())) {
+                                timingDelays.push_back(timingDelay);
+                            }
+                        }
+                    }
+                }
             }
-            size_t const closeDelayCount = timingDelays.size();
-            for (int timingDelay = 1; timingDelay < timingLow && timingDelay <= orbDelayLimitFor(currentRing); ++timingDelay) {
-                timingDelays.push_back(timingDelay);
+            else {
+                // on the ring already: the player chose this moment, so it only moves within the window
+                for (int timingDelay = 1; timingDelay <= orbDelayLimit(currentRing, stageDelayTicks); ++timingDelay) {
+                    timingDelays.push_back(timingDelay);
+                }
             }
-            for (size_t timingIndex = 0; timingIndex < timingDelays.size(); ++timingIndex) {
-                int const timingDelay = timingDelays[timingIndex];
-                if (clickMs() > state.budgetMilliseconds || (timingIndex == closeDelayCount && foundTick > 0)) {
+            int windowTicks = isEarlyClick ? stageDelayTicks : orbDelayLimit(currentRing, stageDelayTicks);
+            int triedTicks = -1;
+            // a press that already works is only moved for a delay that is safe all the way
+            int const neededResult = state.isHeldOrbPlayable ? horizonTicks : std::min(horizonTicks, currentResult + st(6));
+            int timingBestResult = -1;
+            // the best moment that still leaves time for the next click
+            int playableTick = 0;
+            int playableResult = 0;
+            OrbPlan bestPlan;
+            int planTick = -1;
+            while (true) {
+                for (int const timingDelay : timingDelays) {
+                    if (clickMs() > state.budgetMilliseconds) {
+                        break;
+                    }
+                    int timingResult = simulate(gameLayer, player1, player2, isDual, timingDelay, true, horizonTicks, -1, horizonTicks, &simulationEnd);
+                    bool isTimingOrbUsed = state.pressOrbRingObject == currentRing && state.pressOrbFiredTick >= 0;
+                    if (state.explainEnabled) {
+                        traceText += fmt::format(" +{}:{}{}", timingDelay, timingResult, isTimingOrbUsed ? "o" : "-");
+                    }
+                    if (simulationEnd == SimEnd::StopSearch || !isTimingOrbUsed) {
+                        if (!isEarlyClick) {
+                            // off the ring, and it only gets later from here
+                            break;
+                        }
+                        continue;
+                    }
+                    // nearly as long as the edge of the ring, or something is in the way over there
+                    if (isEarlyClick && playableTick == 0 && timingResult >= st(ORB_PLAYABLE_TICKS)
+                        && timingDelay + timingResult + st(ORB_SAVE_MIN_GAIN_TICKS) >= currentResult) {
+                        playableTick = timingDelay;
+                        playableResult = timingResult;
+                    }
+                    if (timingResult < neededResult || timingResult <= timingBestResult) {
+                        continue;
+                    }
+                    timingBestResult = timingResult;
+                    foundTick = timingDelay;
+                    *landingTick = timingResult;
+                    state.wasOrbTiming = true;
+                    if (timingResult >= horizonTicks) {
+                        break;
+                    }
+                }
+                if (playableTick > 0 && timingBestResult < horizonTicks) {
+                    foundTick = playableTick;
+                    *landingTick = playableResult;
+                    state.wasOrbTiming = true;
+                }
+                // a dash is held, and the plan only knows short clicks: it would start the dash too late
+                if (timingBestResult < horizonTicks && !isDashRing(currentRing)) {
+                    // no moment on this ring is safe by itself, it takes more clicks after it. so what
+                    // counts is which moment leads on to the next rings
+                    // the usual moment comes first and stays when it leaves enough time for the next click.
+                    // otherwise the latest ones are the most promising, so it goes on from there
+                    int const usualTick = isEarlyClick ? closeTick : 0;
+                    int latestTick = fireTick;
+                    for (auto const& timingProbe : state.probeOrbCandidates) {
+                        if (timingProbe.ringObject == currentRing) {
+                            // a click still works a little after the last touch
+                            latestTick = std::max(timingProbe.lastSampleTick, timingProbe.closeSampleTick) + st(8);
+                            break;
+                        }
+                    }
+                    latestTick = std::min(latestTick, windowTicks);
+                    std::vector<int> planDelays;
+                    if (triedTicks < 0) {
+                        planDelays.push_back(std::clamp(usualTick, fireTick, std::max(fireTick, latestTick)));
+                    }
+                    for (int delay = latestTick; delay >= std::max(fireTick, triedTicks + 1); --delay) {
+                        planDelays.push_back(delay);
+                    }
+                    int worseCount = 0;
+                    for (int const delay : planDelays) {
+                        // the rest of the time is for the check after this
+                        if (clickMs() > state.budgetMilliseconds * 0.8) {
+                            break;
+                        }
+                        // the end of the ring is not safe to aim at, see ORB_EDGE_MARGIN_TICKS. a crash right
+                        // after this moment is no such end
+                        int const marginTick = delay + st(ORB_EDGE_MARGIN_TICKS);
+                        if (delay > fireTick && orbFireTick(gameLayer, player1, player2, isDual, marginTick, currentRing, marginTick + st(1)) < 0
+                            && state.idleTickCount > marginTick + st(1)) {
+                            continue;
+                        }
+                        OrbPlan const plan = planOrbs(gameLayer, player1, player2, isDual, delay, currentRing);
+                        if (state.idleTickCount <= delay) {
+                            // the player does not live that long without a click
+                            continue;
+                        }
+                        if (plan.rings > bestPlan.rings || (plan.rings == bestPlan.rings && plan.rings > 0 && plan.roomTicks > bestPlan.roomTicks)) {
+                            bestPlan = plan;
+                            planTick = delay;
+                            worseCount = 0;
+                        }
+                        else if (plan.rings > PLAN_DEPTH && delay != planDelays.front() && ++worseCount >= 3) {
+                            break;
+                        }
+                        if (plan.rings > PLAN_DEPTH && plan.roomTicks >= st(PLAN_ROOM_TICKS)) {
+                            break;
+                        }
+                    }
+                    // the last moment that works fails when anything goes a tick differently than predicted,
+                    // and then the click is lost. one a little earlier is taken when it leads just as far
+                    int const marginTicks = st(ORB_EDGE_MARGIN_TICKS);
+                    if (planTick > fireTick && bestPlan.rings > 1
+                        && planOrbs(gameLayer, player1, player2, isDual, planTick + marginTicks, currentRing).rings < bestPlan.rings) {
+                        for (int delay = std::max(fireTick, planTick - marginTicks); delay < planTick; ++delay) {
+                            OrbPlan const plan = planOrbs(gameLayer, player1, player2, isDual, delay, currentRing);
+                            if (plan.rings >= bestPlan.rings && plan.roomTicks >= std::min(bestPlan.roomTicks, st(ORB_EDGE_MARGIN_TICKS))) {
+                                bestPlan = plan;
+                                planTick = delay;
+                                break;
+                            }
+                        }
+                    }
+                    if (state.explainEnabled) {
+                        traceText += fmt::format(" plan +{}: {} rings, {}t", planTick, bestPlan.rings, bestPlan.lifeTick);
+                    }
+                    if (planTick > fireTick) {
+                        foundTick = planTick;
+                        isPlanned = true;
+                        *landingTick = 0;
+                        state.wasOrbTiming = true;
+                    }
+                    else if (planTick >= 0) {
+                        // now is the best moment
+                        foundTick = 0;
+                        state.isHeldOrbPlayable = state.heldOrbTick >= 0;
+                    }
+                }
+                // every moment inside the Orbs page window ends in a crash at the next orb or before it: a
+                // late click is better than a lost run, so it may wait for as long as the stage allows
+                if (windowTicks >= stageDelayTicks || timingBestResult >= horizonTicks || bestPlan.rings > 1 || clickMs() > state.budgetMilliseconds) {
                     break;
                 }
-                int timingResult = simulate(gameLayer, player1, player2, isDual, timingDelay, true, horizonTicks, -1, horizonTicks, &simulationEnd);
-                bool isTimingOrbUsed = state.pressOrbRingObject == currentRing;
-                if (state.explainEnabled) {
-                    traceText += fmt::format(" +{}:{}{}", timingDelay, timingResult, isTimingOrbUsed ? "o" : "-");
-                }
-                if (simulationEnd == SimEnd::StopSearch) {
-                    break;
-                }
-                // a press that already works is only moved for a delay that is safe all the way
-                int const neededResult = state.isHeldOrbPlayable ? horizonTicks : std::min(horizonTicks, currentResult + st(6));
-                if (!isTimingOrbUsed || timingResult < neededResult || timingResult <= timingBestResult) {
-                    continue;
-                }
-                timingBestResult = timingResult;
-                foundTick = timingDelay;
-                *landingTick = timingResult;
-                state.wasOrbTiming = true;
-                if (timingResult >= horizonTicks) {
-                    break;
+                triedTicks = windowTicks;
+                windowTicks = stageDelayTicks;
+                timingDelays.clear();
+                for (int timingDelay = triedTicks + 1; timingDelay <= windowTicks; ++timingDelay) {
+                    timingDelays.push_back(timingDelay);
                 }
             }
             if (foundTick > 0) {
@@ -14824,7 +15430,8 @@ finally {
         else if (foundTick > 0 && targetProbe) {
             state.intendedOrbObject = targetProbe->ringObject;
         }
-        if (foundTick > 0 && state.intendedOrbObject) {
+        // a planned click was chosen with the orbs after it in mind, a tick less can be a crash there
+        if (foundTick > 0 && !isPlanned && state.intendedOrbObject) {
             foundTick = keepOffOrbEdge(gameLayer, player1, player2, isDual, foundTick, state.intendedOrbObject);
         }
         if (foundTick > 0) {
@@ -14838,7 +15445,9 @@ finally {
             int touchTick = state.orbUseTick;
             int holdTicks = touchTick >= foundTick ? (touchTick - foundTick) + st(4) : releaseAfterTicks;
             int confirmResult = simulate(gameLayer, player1, player2, isDual, foundTick, true, horizonTicks, holdTicks, horizonTicks, &simulationEnd);
-            bool confirmOk = state.pressOrbRingObject && (confirmResult >= horizonTicks || confirmResult >= std::min(horizonTicks, currentResult));
+            // counted from the press, so a later press may live a little shorter
+            bool confirmOk = state.pressOrbRingObject && (confirmResult >= horizonTicks || confirmResult >= std::min(horizonTicks, currentResult)
+                || (state.wasOrbTiming && confirmResult >= std::min(horizonTicks, *landingTick)));
             if (protectGroundedJump && !state.simPressGrounded) {
                 confirmOk = false;
             }
@@ -15080,8 +15689,24 @@ finally {
         return 0;
     }
 
+    // what a later moment has to do when the click makes a jump right now
+    enum class JumpNeed {
+        None,
+        // jump or take an orb as well. falling off the edge and landing somewhere is not a save
+        Any,
+        // and do it before leaving the ground, because the jump right now leads on to an orb
+        FromHere,
+    };
+
+    bool isJumpKept(JumpNeed jumpNeed) {
+        if (jumpNeed == JumpNeed::None || state.pressOrbFiredTick >= 0) {
+            return true;
+        }
+        return state.pressJumpTick >= 0 && (jumpNeed == JumpNeed::Any || state.simPressGrounded);
+    }
+
     int searchDelay(PlayLayer* gameLayer, PlayerObject* player1, PlayerObject* player2, bool isDual, bool isDown, bool hasWave, int horizonTicks, int maxDelayTicks,
-        int releaseAfterTicks, int baseDelay, int* landingTick, bool needsFullSearch = false) {
+        int releaseAfterTicks, int baseDelay, int* landingTick, bool needsFullSearch = false, JumpNeed jumpNeed = JumpNeed::None) {
         using clock = std::chrono::steady_clock;
         auto startTime = clock::now();
         auto hasExceededBudget = [&] {
@@ -15101,6 +15726,12 @@ finally {
                 // holding through the touch (jump -> orb arcs over a gap)
                 int orbHoldTicks = (state.firstOrbTouchTick - candidateDelay) + st(4);
                 candidateResult = simulateOrbs(gameLayer, player1, player2, isDual, candidateDelay, isDown, horizonTicks, orbHoldTicks, targetTick, &simulationEnd);
+            }
+            if (simulationEnd != SimEnd::StopSearch && !isJumpKept(jumpNeed)) {
+                if (hasExceededBudget()) {
+                    break;
+                }
+                continue;
             }
             if (candidateResult > debugBestResult) {
                 debugBestResult = candidateResult;
@@ -15134,7 +15765,7 @@ finally {
                         if (innerSimulationEnd == SimEnd::StopSearch) {
                             break;
                         }
-                        if (innerResult >= horizonTicks) {
+                        if (innerResult >= horizonTicks && isJumpKept(jumpNeed)) {
                             *landingTick = innerResult;
                             return innerIndex;
                         }
@@ -15286,25 +15917,29 @@ finally {
 
         // spam guard: clicking faster than the limit, in any gamemode, plays raw and
         // drops whatever was buffered. this has to stay above every path that buffers
-        int spamGapTicks = st(hasShip && !hasWave ? std::clamp(state.shipSpamGapTicks, 2, 40) : std::clamp(state.spamGapTicks, 4, 40));
-        // count presses only: resetting the gap clock on releases too made ordinary
-        // fast tap-tap-tap reach the spam streak
+        // the average counts: nobody spams evenly, and one slow click is no reason to buffer again
         if (isDown) {
-            if (state.ticksSinceInput < spamGapTicks) {
-                ++state.rapidInputTicks;
-            }
-            else {
-                state.rapidInputTicks = 0;
-            }
+            std::move_backward(state.clickGaps, state.clickGaps + SPAM_GAP_COUNT - 1, state.clickGaps + SPAM_GAP_COUNT);
+            state.clickGaps[0] = state.ticksSinceInput;
             state.ticksSinceInput = 0;
+            int limitTicks = hasShip && !hasWave ? state.shipSpamGapTicks : state.spamGapTicks;
+            if (hasWave || isFlying(player1) || (player2 && isFlying(player2))) {
+                limitTicks = std::min(limitTicks, FLYING_SPAM_GAP_TICKS);
+            }
+            limitTicks = st(limitTicks);
+            int const totalTicks = std::accumulate(state.clickGaps, state.clickGaps + SPAM_GAP_COUNT, 0);
+            // it ends with a real break, or when the clicks have clearly slowed down
+            state.isSpamming = state.isSpamming
+                ? state.clickGaps[0] < limitTicks * 2 && totalTicks < limitTicks * SPAM_GAP_COUNT * 5 / 4
+                : totalTicks < limitTicks * SPAM_GAP_COUNT;
         }
-        if (state.rapidInputTicks >= SPAM_STREAK_COUNT) {
-            // resetPending clears the streak too, which has to outlive this click
-            int const streak = state.rapidInputTicks;
-            int const sinceInput = state.ticksSinceInput;
-            resetPending();
-            state.rapidInputTicks = streak;
-            state.ticksSinceInput = sinceInput;
+        if (state.isSpamming) {
+            // a release that was still waiting: without it the game would not see a new click
+            bool const isStillDown = isDown && state.hasAppliedInput;
+            dropQueuedInputs();
+            if (isStillDown) {
+                sendButton(playLayer, false);
+            }
             state.hasAppliedInput = isDown;
             return false;
         }
@@ -15355,7 +15990,7 @@ finally {
             }
             else {
                 SimEnd orbClickEnd;
-                int const orbClickTicks = st(std::clamp(state.orbWindowTicks, 1, 64)) + 1;
+                int const orbClickTicks = st(std::clamp(state.orbWindowTicks, 1, ORB_WINDOW_MAX)) + 1;
                 simulate(playLayer, player1, player2, isDual, 0, true, orbClickTicks, -1, orbClickTicks, &orbClickEnd);
                 takesOrb = state.pressOrbFiredTick >= 0;
             }
@@ -15398,7 +16033,9 @@ finally {
                 }
             }
             bool isDashing = player1->m_isDashing || (player2 && player2->m_isDashing);
-            if (!hasSecondWave && !isDown && !hasRobot && !isDashing && !hasShip) {
+            bool const isPlainRelease = !hasSecondWave && !isDown && !isDashing && !hasShip;
+            // a robot decides by itself when to let go, but not before its orb
+            if (isPlainRelease && (!hasRobot || (state.orbHoldFloorTicks > currentTick - state.orbPressDeliveredTick && state.orbPressDeliveredTick >= 0))) {
                 if (state.orbHoldFloorTicks > 0 && state.orbPressDeliveredTick >= 0) {
                     int floorDelayTicks = state.orbHoldFloorTicks - (currentTick - state.orbPressDeliveredTick);
                     if (floorDelayTicks > 0) {
@@ -15451,14 +16088,14 @@ finally {
         bool isGrounded = player1->m_isOnGround && (!player2 || player2->m_isOnGround);
         state.heldOrbObject = nullptr;
         state.heldOrbTick = -1;
+        state.heldJumpTick = -1;
         state.isHeldOrbPlayable = false;
         if (isDown && !hasWave && !hasShip && state.orbAlignEnabled && state.smartEnabled && (!isGrounded || state.orbAlignToGround || isOrbUnderClick)) {
             int orbLandingTick = 0;
-            int candidateDelay = alignOrb(playLayer, player1, player2, isDual, horizonTicks, releaseAfterTicks, state.lastOrbDelayTicks, maxDelayTicks, &orbLandingTick, isGrounded && !state.orbAlignToGround);
+            int candidateDelay = alignOrb(playLayer, player1, player2, isDual, horizonTicks, releaseAfterTicks, maxDelayTicks, &orbLandingTick, isGrounded && !state.orbAlignToGround);
             if (candidateDelay > 0) {
                 say("orb {} +{}t ({:g}f) -> {}t", tr(state.wasOrbTiming ? "timing" : "press"), candidateDelay, candidateDelay * TICK_DURATION, orbLandingTick);
                 state.inputShiftTicks = candidateDelay;
-                state.lastOrbDelayTicks = candidateDelay;
                 queueInput(candidateDelay - earlyTicks, isDown);
                 state.orbHoldFloorTicks = state.orbAlignedHoldTicks > 0 ? state.orbAlignedHoldTicks : (releaseAfterTicks > 0 ? releaseAfterTicks : -1);
                 state.orbPressDeliveredTick = -1;
@@ -15474,7 +16111,7 @@ finally {
         // longer search could find a delay that lives longer, but the click would feel lost
         // an orb that is off on the Orbs page takes its click untouched, however the run goes on
         bool const isOffOrbClick = state.heldOrbTick >= 0 && !orbRingEnabled(state.heldOrbObject)
-            && state.heldOrbTick <= st(std::clamp(state.orbWindowTicks, 1, 64));
+            && state.heldOrbTick <= st(std::clamp(state.orbWindowTicks, 1, ORB_WINDOW_MAX));
         if (state.heldOrbTick >= 0 && (state.isHeldOrbPlayable || isOffOrbClick)) {
             holdPressUntilOrb();
             state.hasAppliedInput = isDown;
@@ -15499,8 +16136,13 @@ finally {
                  : isShipInput     ? shipScore(playLayer, player1, player2, isDual, 0, isDown, horizonTicks, horizonTicks, &simulationEnd)
                                  : simulateOrbs(playLayer, player1, player2, isDual, 0, isDown, horizonTicks, releaseAfterTicks, horizonTicks, &simulationEnd);
 
+        bool const isPressJumping = isDown && !hasFlyer && !hasWave && (state.pressJumpTick >= 0 || state.heldJumpTick > 0);
         std::string tickTagText = midTickFraction > 0.f ? fmt::format(" @{:.2f}", midTickFraction) : std::string();
         if (baseDelay >= horizonTicks) {
+            // it only works because the button is still down at the ring, so it has to be
+            if (state.heldOrbTick < 0 && isDown && !hasFlyer && !isGrounded && state.pressOrbFiredTick >= 0) {
+                state.heldOrbTick = state.pressOrbFiredTick;
+            }
             holdPressUntilOrb();
             state.hasAppliedInput = isDown;
             return false;
@@ -15511,6 +16153,13 @@ finally {
             holdPressUntilOrb();
             state.hasAppliedInput = isDown;
             return false;
+        }
+
+        JumpNeed jumpNeed = JumpNeed::None;
+        if (isGroundPress && isPressJumping) {
+            // two: the orb after the jump is reached, and the click on it leads on as well
+            bool const leadsToOrb = isGrounded && state.smartEnabled && planOrbs(playLayer, player1, player2, isDual, 0, nullptr, 1).rings >= 2;
+            jumpNeed = leadsToOrb ? JumpNeed::FromHere : JumpNeed::Any;
         }
 
         int landingTick = 0;
@@ -15531,7 +16180,7 @@ finally {
                     return ufoScore(playLayer, player1, player2, isDual, candidateDelay, horizonTicks, releaseAfterTicks, targetTick, simulationEnd);
                 }, true)
                               : searchDelay(playLayer, player1, player2, isDual, isDown, hasWave, horizonTicks, maxDelayTicks, releaseAfterTicks, baseDelay, &landingTick,
-                                    isGroundPress);
+                                    isGroundPress, jumpNeed);
 
         // in the air a press is there for an orb, and what follows an orb is often the next click
         // rather than a safe landing. so a delay that takes an orb and lives clearly longer than
@@ -15557,7 +16206,7 @@ finally {
         }
 
         int savedOrbHoldFloorTicks = -1;
-        if (isDown && !isCubeStyleWave && !isRobotPress && !isSpiderPress && !isUfoPress && !isShipInput
+        if (isDown && !isCubeStyleWave && (!isRobotPress || !isGrounded) && !isSpiderPress && !isUfoPress && !isShipInput
             && state.pressOrbRingObject && state.orbUseTick >= savedTick) {
             savedOrbHoldFloorTicks = (state.orbUseTick - savedTick) + st(4);
         }
@@ -15581,10 +16230,10 @@ finally {
 
         // a click that takes an orb when it is played right away was meant for that orb. a delay
         // that survives by going past the orb would make the click look like it never registered.
-        // both runs keep the button down, because the player may do that too. a delay that fires the
-        // orb later than its window allows feels just as lost
+        // both runs keep the button down, because the player may do that too
         if (state.heldOrbTick >= 0) {
-            int const latestFireTick = state.heldOrbTick + orbDelayLimit(state.heldOrbObject, maxDelayTicks);
+            // this press crashes when it is played right away, so it may wait past that window too
+            int const latestFireTick = state.heldOrbTick + (orbRingEnabled(state.heldOrbObject) ? maxDelayTicks : orbDelayLimit(state.heldOrbObject, maxDelayTicks));
             int const fireTick = orbFireTick(playLayer, player1, player2, isDual, savedTick, state.heldOrbObject, std::max(savedTick, latestFireTick));
             if (fireTick < 0 || fireTick > latestFireTick) {
                 say("orb click kept: +{}t would have skipped the orb", savedTick);
@@ -15987,7 +16636,7 @@ class $modify(BufPlayLayer, PlayLayer) {
         resetPending();
         state.hasAppliedInput = false;
         state.hasRealInput = false;
-        state.rapidInputTicks = 0;
+        forgetClickSpeed();
         forgetPress();
     }
 
@@ -15998,6 +16647,7 @@ class $modify(BufPlayLayer, PlayLayer) {
         }
         g_inEditor = false;
         dropGhosts();
+        findMoveTriggers(this);
         state.ghostsLostOnExit = nullptr;
         readSettings();
         applyStage();
@@ -16013,7 +16663,7 @@ class $modify(BufPlayLayer, PlayLayer) {
         state.hasAppliedInput = false;
         state.isFirstPlayer = true;
         state.ticksSinceInput = 999;
-        state.rapidInputTicks = 0;
+        forgetClickSpeed();
         state.wasAutoReleased = false;
         forgetPress();
         resetPending();
@@ -16064,8 +16714,7 @@ class $modify(BufPlayLayer, PlayLayer) {
         state.hasAppliedInput = false;
         state.wasAutoReleased = false;
         state.ticksSinceInput = 999;
-        state.rapidInputTicks = 0;
-        state.lastOrbDelayTicks = 0;
+        forgetClickSpeed();
         state.tickDeltaX = 0.f;
         state.tickLengthSeconds = TICK_DURATION;
         state.tickOutlierStreak = 0;
@@ -16087,9 +16736,8 @@ class $modify(BufPlayLayer, PlayLayer) {
         state.hasRealInput = false;
         state.hasAppliedInput = false;
         state.wasAutoReleased = false;
-        state.rapidInputTicks = 0;
+        forgetClickSpeed();
         state.ticksSinceInput = 999;
-        state.lastOrbDelayTicks = 0;
         state.tickDeltaX = 0.f;
         state.tickLengthSeconds = TICK_DURATION;
         state.tickOutlierStreak = 0;
@@ -16101,7 +16749,7 @@ class $modify(BufPlayLayer, PlayLayer) {
 
     void pauseGame(bool isUnfocused) {
         resetPending();
-        state.rapidInputTicks = 0;
+        forgetClickSpeed();
         state.ticksSinceInput = 999;
         state.wasAutoReleased = false;
         forgetPress();
@@ -16115,7 +16763,7 @@ class $modify(BufPlayLayer, PlayLayer) {
         // must re-apply via deliverPending's sync, and releases that were delivered
         // while paused already updated both flags in intercept's paused branch.
         // (Resyncing real=applied here silently ate holds that spanned the pause.)
-        state.rapidInputTicks = 0;
+        forgetClickSpeed();
         state.ticksSinceInput = 999;
         state.wasAutoReleased = false;
         forgetPress();
@@ -16788,6 +17436,9 @@ class $modify(BufPlayerObject, PlayerObject) {
 
     void incrementJumps() {
         if (state.isSimulating) {
+            if (this == state.ghostPlayer1 && state.isHeld1 && state.pressJumpTick < 0 && state.simulationTick >= state.inputTickIndex) {
+                state.pressJumpTick = state.simulationTick;
+            }
             return;
         }
         PlayerObject::incrementJumps();
@@ -17089,8 +17740,14 @@ class $modify(BufBaseGameLayer, GJBaseGameLayer) {
         float const ghostMin = isSideways ? ghostRectangle.origin.y : ghostRectangle.origin.x;
         float const ghostMax = ghostMin + (isSideways ? ghostRectangle.size.height : ghostRectangle.size.width);
         for (auto const& object : objectsOfSection(gameObjects, gameObjectCount)) {
+            float shift = 0.f;
+            MovingObject* movingObject = object.movingIndex >= 0 ? &state.movingObjects[object.movingIndex] : nullptr;
+            if (movingObject) {
+                placeMovingObject(*movingObject, state.simulationTick);
+                shift = static_cast<float>(isSideways ? movingObject->shiftY : movingObject->shiftX);
+            }
             if (object.isNearOnly
-                && (isSideways ? object.maxY < ghostMin || object.minY > ghostMax : object.maxX < ghostMin || object.minX > ghostMax)) {
+                && (isSideways ? object.maxY + shift < ghostMin || object.minY + shift > ghostMax : object.maxX + shift < ghostMin || object.minX + shift > ghostMax)) {
                 continue;
             }
             auto* gameObject = object.gameObject;
@@ -17177,6 +17834,10 @@ class $modify(BufBaseGameLayer, GJBaseGameLayer) {
                 state.firstOrbTouchTick = state.simulationTick;
             }
 
+            if (state.isPlanning && playerObject == state.ghostPlayer1) {
+                state.plannedRings.push_back(ringObject);
+            }
+
             // Record every orb that is reached while the simulated button is genuinely held, including gravity
             // orbs whose effect is not implemented through PlayerObject::ringJump.
             bool const isFirstPlayer = playerObject == state.ghostPlayer1;
@@ -17188,8 +17849,9 @@ class $modify(BufBaseGameLayer, GJBaseGameLayer) {
 
             if (state.isProbing) {
                 bool isKnown = false;
-                for (auto const& existingProbe : state.probeOrbCandidates) {
+                for (auto& existingProbe : state.probeOrbCandidates) {
                     if (existingProbe.ringObject == ringObject) {
+                        existingProbe.lastSampleTick = state.simulationTick;
                         isKnown = true;
                         break;
                     }
@@ -17203,6 +17865,7 @@ class $modify(BufBaseGameLayer, GJBaseGameLayer) {
                     newProbe.closeDistanceSquared = touchDistanceSquared;
                     newProbe.touchSampleTick = state.simulationTick;
                     newProbe.closeSampleTick = state.simulationTick;
+                    newProbe.lastSampleTick = state.simulationTick;
                     state.probeOrbCandidates.push_back(newProbe);
                 }
             }

@@ -1,11 +1,26 @@
 # v2.30.18
 ## Changed
 - Finding the right moment for a click is almost 4 times faster, so long stages save more clicks, most of all on phones.
+- Orb clicks plan ahead: the mod picks the moment on an orb that lets you reach the next three orbs and leaves the most time for the next click.
+- The window on the Orbs page goes up to 240 ticks instead of 50.
+- The prediction knows where moving blocks will be: groups that a move trigger is moving, and the ones that start before you get there.
+- Hold a plus or minus button on the Orbs or Modes page to keep going.
 
 ## Fixed
 - Long stages such as 240 ticks often stopped searching much earlier than that.
 - Players without a ship trail lost search time on every click.
 - The prediction could start with the wrong angle of the player.
+- Early orb clicks fired at the first touch of the orb, even when that killed you. They now go for the middle of the orb, or the closest moment that works.
+- The same orb click could end differently, depending on how long you held your last clicks or how long the last orb click waited.
+- A short tap could be let go before it reached its orb, most of all as a robot.
+- An early jump click that you let go before landing got lost. It now stays down until you land.
+- The spam guard only noticed more than 15 clicks a second. It now starts at about 8, and one slower click does not end it. As a wave, ship, UFO or swing it still starts at 15, because fast clicks are normal there.
+- The prediction thought orbs could still be clicked after you had passed them.
+- A click on an orb that only works right before a crash was lost when it needed more ticks than the window on the Orbs page. It may now wait longer when every moment inside the window ends in a crash.
+- A jump could be delayed past the edge of its block, so you slid down instead: landing anywhere counted as a save, even when the click did nothing anymore.
+- Dash orbs could start too late, at the wrong height: the prediction treated a dash you hold like a short click.
+- An orb click that only works at the end of the orb was aimed at the very last moment and could get lost.
+- Opening the panel with the glass or frosted style could show it see-through and with square corners for half a second.
 
 # v2.30.17
 ## Added
